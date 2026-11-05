@@ -4,7 +4,7 @@ import io
 import tempfile
 import unittest
 from contextlib import redirect_stderr
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
@@ -54,7 +54,7 @@ class CsvImportTests(unittest.TestCase):
         self.assertIsNone(frame.iloc[0]['recipe_id'])
         self.assertIs(frame.iloc[0]['is_recipe_assigned'], False)
         self.assertEqual(frame.iloc[1]['recipe_id'], UUID(int=3))
-        self.assertEqual(frame.iloc[1]['created_on'], '10/18/2026 12:00 PM')
+        self.assertEqual(frame.iloc[1]['created_on'], datetime(2026, 10, 18, 12))
         self.assertEqual(len(frame), 2)
 
     def test_invalid_keys_types_and_duplicate_ids_fail(self):

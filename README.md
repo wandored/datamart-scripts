@@ -115,7 +115,8 @@ All exported columns are retained with explicit snake-case names. POS `Menu Item
 is stored as the name supplied by the export, not inferred as a menu UUID.
 Menu `Recipe Id` is a nullable UUID. Identifiers such as PLU, SKU, and barcode
 remain text to preserve leading zeroes. Yes/No flags become booleans; blank fields
-become SQL NULL; export timestamps remain text because no timezone is supplied.
+become SQL NULL. Export timestamps use `timestamp without time zone`, preserving
+the exported local time without assuming a timezone.
 
 Selected files are validated before writes or API requests. Missing files,
 changed headers, malformed values, or duplicate IDs fail the import; duplicate
@@ -139,12 +140,34 @@ and reusing an old file reimports its old values.
 Recipe items upsert by the exported UUID. Ingredients have no exported ID and
 upsert by `(recipe, item, uofm)`; quantities and other fields update in place.
 All exported fields are retained with explicit snake-case column names; dates
-remain export text because the files provide no timezone. Both tables commit
+use `timestamp without time zone` because the files provide no timezone. Both tables commit
 together. Rows absent from subsequent files remain stored, including old ingredient
 keys after a rename or unit change. Existing public reporting tables are unchanged.
 `db_utils/r365_csv_importers.py` handles CSV retrieval and normalization separately
 from `sync_recipe_tables`, allowing future API adapters to supply the same frames.
 When ingredient API IDs become available, their key mapping will need a migration.
+
+### Existing CSV table datetime migration
+
+For existing installations, stop CSV imports and apply
+[`db_utils/schema/r365_csv_datetime_migration.sql`](db_utils/schema/r365_csv_datetime_migration.sql)
+before importing again:
+
+```sh
+psql --dbname YOUR_DATABASE -v ON_ERROR_STOP=1 -f db_utils/schema/r365_csv_datetime_migration.sql
+```
+
+This converts `created_on` and `modified_on` in `r365.recipe_items`,
+`r365.ingredients`, `r365.menu_items`, and `r365.pos_items` from text to
+`timestamp without time zone` in one transaction. Stored US month/day/year times
+are preserved; blank dates become NULL. Invalid dates or dependent views block
+the migration and roll back all four table changes. No rows are deleted, and
+keys and constraints are preserved. Reapplying the table creation files alone
+does not change existing column types.
+
+The CSV loaders accept US dates with hours/minutes and optional seconds plus
+AM/PM. Invalid dates fail validation before writes. Blank dates remain NULL.
+For example, `ORDER BY modified_on DESC NULLS LAST` sorts chronologically.
 
 ### R365 API date filters
 

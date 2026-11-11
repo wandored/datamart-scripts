@@ -11,7 +11,7 @@ from db_utils.dbconnect import DatabaseConnection
 
 def get_arguments():
     parser = argparse.ArgumentParser(
-        description="Import PnL data and write to spreadsheet for each location"
+        description="Import PnL data and write spreadsheets for each location and all stores"
     )
     parser.add_argument(
         "-y",
@@ -76,12 +76,16 @@ def create_location_report(
 ):
 
     # ------------------------------------------------------------------
-    # Filter to this location
+    # Filter to this location, or include all locations for the combined report.
     # ------------------------------------------------------------------
 
-    current = current_year_data[current_year_data["location"] == location].copy()
-
-    prior = prior_year_data[prior_year_data["location"] == location].copy()
+    if location is None:
+        location = "All Stores"
+        current = current_year_data.copy()
+        prior = prior_year_data.copy()
+    else:
+        current = current_year_data[current_year_data["location"] == location].copy()
+        prior = prior_year_data[prior_year_data["location"] == location].copy()
 
     # ------------------------------------------------------------------
     # Build the complete category list.
@@ -517,6 +521,15 @@ def main():
             through_week=args.week,
             output_dir=output_dir,
         )
+
+    create_location_report(
+        location=None,
+        current_year_data=pnl_current,
+        prior_year_data=pnl_prior,
+        period=args.period,
+        through_week=args.week,
+        output_dir=output_dir,
+    )
 
 
 if __name__ == "__main__":

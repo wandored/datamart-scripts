@@ -45,6 +45,11 @@ class Config:
     USER_ACCESS_TYPE = config.get("USER_ACCESS_TYPE")
     CLIENT_ID = config.get("CLIENT_ID")
     CLIENT_SECRET = config.get("CLIENT_SECRET")
+    TOAST_LBR_ID = config.get("TOAST_LBR_ID")
+    TOAST_LBR_SECRET = config.get("TOAST_LBR_SECRET")
+    TOAST_LBR_TOKEN_CACHE_FILE = TOKEN_CACHE_FILE.with_name(
+        f"{TOKEN_CACHE_FILE.stem}_labor{TOKEN_CACHE_FILE.suffix}"
+    )
     LOCATION_DROP_LIST = config.get("LOCATION_DROP_LIST")
 
     # R365 API configuration

@@ -29,6 +29,10 @@ Collection of utilities and scripts used to manage and update DataMart tables
 - scripts can be run from the command line using:
 python -m src.<script_name>
 
+For a standalone Toast employee inventory, duplicate-email/status review, and
+R365 archived POS ID correction list,
+see [Toast employee duplicate review](docs/toast-employee-duplicates.md).
+
 ### R365 sync modes
 
 ```sh

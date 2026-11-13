@@ -13,7 +13,7 @@ import psycopg2
 import requests
 
 from db_utils.toast_utils import ToastClient
-from src.toast_sync import orders
+from src.toast_sync import orders, selections
 from test_toast_orders_sync import order, BUSINESS_DATE, RESTAURANT_ID
 
 SYNCED_AT = datetime(2026, 10, 2, tzinfo=timezone.utc)
@@ -88,7 +88,7 @@ class NestedNormalizationTests(unittest.TestCase):
         self.assertEqual({table: len(rows) for table, rows in tables.items()}, expected)
         for table, rows in tables.items():
             for row in rows:
-                self.assertEqual(set(row), set(orders.TABLE_COLUMNS[table]))
+                self.assertEqual(set(row), set(orders.SOURCE_TABLE_COLUMNS[table]))
                 self.assertEqual(row["restaurant_id"], RESTAURANT_ID)
                 self.assertEqual(row["business_date"], BUSINESS_DATE)
                 self.assertEqual(row["last_synced_at"], SYNCED_AT)
@@ -246,20 +246,23 @@ class NestedPostgresTests(unittest.TestCase):
         first = orders.flatten_order(payload, RESTAURANT_ID, BUSINESS_DATE, SYNCED_AT)
         later = SYNCED_AT + timedelta(seconds=1)
         with patch("db_utils.dbconnect.psycopg2.connect", side_effect=test_connection):
-            inserted = orders.upsert_order_tables(first)
-            self.assertEqual({t: c["inserted"] for t, c in inserted.items()}, {t: len(rows) for t, rows in first.items()})
+            first_aggregates = selections.aggregate(first["selections"], SYNCED_AT)
+            inserted = orders.upsert_order_tables(first, selection_partitions={(BUSINESS_DATE, RESTAURANT_ID): first_aggregates})
+            self.assertEqual({t: c["inserted"] for t, c in inserted.items()}, {t: len(first_aggregates) if t == "selections" else len(rows) for t, rows in first.items()})
             payload["checks"][0]["payments"][1]["refund"]["refundAmount"] = Decimal("2.50")
-            # A missing modifier is retained, with its old observation timestamp.
+            # A missing modifier disappears from the daily selections snapshot.
             payload["checks"][0]["selections"][0]["modifiers"] = []
             second = orders.flatten_order(payload, RESTAURANT_ID, BUSINESS_DATE, later)
-            updated = orders.upsert_order_tables(second)
-            self.assertEqual({t: c["updated"] for t, c in updated.items()}, {t: len(rows) for t, rows in second.items()})
+            second_aggregates = selections.aggregate(second["selections"], later)
+            updated = orders.upsert_order_tables(second, selection_partitions={(BUSINESS_DATE, RESTAURANT_ID): second_aggregates})
+            self.assertEqual({t: c["updated"] for t, c in updated.items()}, {t: 0 if t == "selections" else len(rows) for t, rows in second.items()})
+            self.assertEqual(updated["selections"]["inserted"], len(second_aggregates))
             bad = deepcopy(second)
             bad["orders"][0]["source"] = "must roll back"
             bad["checks"][0]["amount"] = Decimal("999")
             bad["applied_taxes"][-1]["rate"] = "not-numeric"
             with self.assertRaises(psycopg2.Error):
-                orders.upsert_order_tables(bad)
+                orders.upsert_order_tables(bad, selection_partitions={(BUSINESS_DATE, RESTAURANT_ID): []})
         with connection.cursor() as cur:
             cur.execute("SELECT source, last_synced_at FROM toast.orders WHERE id=%s", (UUID(int=20000),))
             self.assertEqual(cur.fetchone(), ("In Store", later))
@@ -267,8 +270,9 @@ class NestedPostgresTests(unittest.TestCase):
             self.assertEqual(cur.fetchone()[0], Decimal("33.25"))
             cur.execute("SELECT refund_amount FROM toast.payments WHERE id=%s", (UUID(int=22001),))
             self.assertEqual(cur.fetchone()[0], Decimal("2.50"))
-            cur.execute("SELECT last_synced_at FROM toast.selections WHERE id=%s", (UUID(int=21001),))
-            self.assertEqual(cur.fetchone()[0], SYNCED_AT)
+            cur.execute("SELECT SUM(selection_count), MIN(last_synced_at) FROM toast.selections WHERE business_date=%s AND restaurant_id=%s",
+                        (BUSINESS_DATE, RESTAURANT_ID))
+            self.assertEqual(cur.fetchone(), (1, later))
             cur.execute("SELECT discount_amount FROM toast.applied_discounts WHERE id=%s", (UUID(int=23000),))
             self.assertEqual(cur.fetchone()[0], Decimal("1.234567890123456789"))
             cur.execute("SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='toast' AND c.contype='f'")

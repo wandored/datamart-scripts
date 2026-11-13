@@ -132,15 +132,20 @@ group `options` identifies its members. Menu items' `option_groups` excludes
 inherited groups, so reporting must account for the menu-group hierarchy and
 `inherit_option_groups` when calculating effective modifiers.
 
-Example joining sales selections to menu configuration:
+Example joining daily sales selections to menu configuration:
 
 ```sql
-SELECT s.restaurant_id, s.id AS selection_id, m.id AS menu_item_id,
-       m.name, m.sku, m.plu, s.quantity, s.price
+SELECT s.business_date, s.restaurant_id, s.item_id, s.dining_option_id,
+       s.sales_category_id, s.selection_type, m.name, m.sku, m.plu,
+       s.selection_count, s.quantity_sold, s.net_sales
 FROM toast.selections AS s
 LEFT JOIN toast.menu_items AS m
   ON m.restaurant_id = s.restaurant_id AND m.id = s.item_id;
 ```
+
+Selections include parents and modifiers at the same daily grain; individual
+selection IDs and unit prices are not persisted. See
+[daily selections](toast-selections-daily.md) for measures and schema migration.
 
 Example resolving modifier-group membership:
 

@@ -1,4 +1,4 @@
-"""Normalize the Orders API into six source tables, one restaurant/day at a time."""
+"""Normalize Orders API tables and daily selections, one restaurant/day at a time."""
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -7,6 +7,7 @@ import logging
 import requests
 
 from db_utils.dbconnect import DatabaseConnection
+from src.toast_sync import selections
 from src.toast_sync.writing import upsert_rows
 from src.toast_sync.dates import business_date_options
 from src.toast_sync.values import (
@@ -182,6 +183,11 @@ for _table, _groups in CHILD_FIELDS.items():
         *(column for fields in _groups.values() for column in fields), "last_synced_at",
     )
 
+# Source GUIDs remain in memory for graph validation and tax/discount parents.
+# Only the daily aggregate columns are persisted for selections.
+SOURCE_TABLE_COLUMNS = dict(TABLE_COLUMNS)
+TABLE_COLUMNS["selections"] = selections.COLUMNS
+
 
 def source_optional_date(value, field):
     if value is None or (type(value) is int and value == 0):
@@ -322,15 +328,19 @@ def fetch_orders(client, restaurant_id, business_date):
     return payload
 
 
-def upsert_order_tables(tables):
+def upsert_order_tables(tables, *, selection_partitions):
     """Commit all six tables together; publish counts only after commit."""
-    if not tables["orders"]:
+    selections.validate_partitions(selection_partitions)
+    if not tables["orders"] and not selection_partitions:
         return {table: {"inserted": 0, "updated": 0} for table in TABLE_COLUMNS}
     counts = {}
     with DatabaseConnection() as db:
         for table, columns in TABLE_COLUMNS.items():
             try:
-                counts[table] = upsert_rows(tables[table], table, columns, db=db)
+                if table == "selections":
+                    counts[table] = selections.replace_partitions(selection_partitions, db)
+                else:
+                    counts[table] = upsert_rows(tables[table], table, columns, db=db)
             except Exception as exc:
                 logger.error("Database table=toast.%s error=%s SQLSTATE=%s", table, type(exc).__name__, getattr(exc, "pgcode", None))
                 raise
@@ -406,10 +416,22 @@ def sync_orders(client, locations, dry_run=False, *, business_date_start, busine
             counts["rejected"] += rejected
             counts["duplicates"] += duplicates
             logger.info("%s fetched=%d valid_orders=%d rejected=%d dry_run=%s", context, len(payload), len(tables["orders"]), rejected, dry_run)
+            partitions = {}
+            restaurant_id = source_uuid(guid, "restaurant_id", required=True)
+            if rejected:
+                # Keep the existing valid-order upserts, but an incomplete day
+                # must never replace previously complete selection aggregates.
+                logger.error("%s selections not replaced: rejected source orders", context)
+            else:
+                partitions[(business_date, restaurant_id)] = selections.aggregate(
+                    tables["selections"], datetime.now(timezone.utc))
+            selections.validate_partitions(partitions)
+            logger.info("%s selections replacement_partitions=%d aggregate_rows=%d dry_run=%s",
+                        context, len(partitions), sum(len(rows) for rows in partitions.values()), dry_run)
             if dry_run:
                 continue
             try:
-                written = upsert_order_tables(tables)
+                written = upsert_order_tables(tables, selection_partitions=partitions)
             except Exception as exc:
                 counts["database_errors"] += 1
                 logger.error("%s database error=%s SQLSTATE=%s; transaction not confirmed", context, type(exc).__name__, getattr(exc, "pgcode", None))

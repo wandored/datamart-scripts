@@ -100,9 +100,19 @@ For the active Toast employee report, run:
 .venv/bin/python -m src.toast_r365_employee_review --active-only
 ```
 
+The script also prints CSV rows whose `active_state_in_r365` is not `Active` to
+standard output, using the same columns and email-domain exclusions as the full
+report. If none need review, only the CSV header is printed. Progress logging
+continues on standard error. This applies to both the full and `--active-only` runs.
+
 `output/toast_employee_duplicates/r365_review/active_employees_r365.csv` contains
 Toast restaurant, active Toast GUID, first name, last name, email, active state
 in R365, and `additional_locations`.
+The displayed `email` is from R365's OData `Employee` dataset, joined by the
+matched R365 employee ID. Unmatched employees and missing R365 emails remain
+blank; Toast email is never substituted. When multiple R365 employees match,
+their distinct emails are separated with semicolons. The detailed audit retains
+`toast_email` separately for traceability.
 Matching uses the exact Toast GUID against R365 `posEmployeeId` **or** the
 location-specific `posid` in the OData `POSEmployee` dataset. These links join
 through `employee_id` to REST `employeeId`, which supplies the inactive flag.
@@ -117,7 +127,7 @@ They can include historical locations. Unrecognized location IDs are shown as
 GUIDs rather than silently omitted. A link whose employee is outside the REST
 response scope is marked Unknown, never assumed active. Name similarity or
 location membership alone does not establish a GUID match.
-Email addresses at `centraarchy.com` and `example.com` are excluded, ignoring
+Toast email addresses at `centraarchy.com` and `example.com` are excluded, ignoring
 case and surrounding whitespace. Blank emails remain in the report.
 The state is Active, Inactive, No matching GUID, Unknown, or Mixed active/inactive.
 No matching GUID means that exact POS ID was not returned by R365, not that the

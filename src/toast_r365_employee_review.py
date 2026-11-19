@@ -2,9 +2,11 @@
 
 import argparse
 from collections import defaultdict
+import csv
 from datetime import date
 import logging
 from pathlib import Path
+import sys
 from uuid import UUID
 
 import requests
@@ -31,7 +33,7 @@ ACTIVE_STATUS_COLUMNS = (
     "external_employee_id", "first_name", "last_name", "email",
     "r365_employee_ids", "r365_employee_names", "active_r365_employee_ids",
     "inactive_r365_employee_ids", "unknown_status_r365_employee_ids",
-    "has_active_r365_match", "mapping_status", "additional_locations",
+    "has_active_r365_match", "mapping_status", "additional_locations", "toast_email",
 )
 ACTIVE_EMPLOYEE_COLUMNS = (
     "toast_restaurant", "active_toast_guid", "first_name", "last_name", "email", "active_state_in_r365",
@@ -105,13 +107,30 @@ def fetch_pos_employee_links():
     }))
 
 
-def build_active_status_review(toast_rows, r365_rows, pos_links=(), location_names=None):
+def fetch_employee_emails():
+    """The REST labor employee response has no email; join OData by employee ID."""
+    emails = {}
+    for row in R365ODataClient().get_all("Employee", params={"$select": "employeeId,email"}):
+        employee_id = uuid_key(row.get("employeeId"))
+        email = row.get("email")
+        if not employee_id or (email is not None and not isinstance(email, str)):
+            raise ValueError("Invalid R365 employee email record")
+        email = (email or "").strip()
+        if employee_id in emails and emails[employee_id] != email:
+            raise ValueError("Conflicting R365 employee emails")
+        emails[employee_id] = email
+    return emails
+
+
+def build_active_status_review(toast_rows, r365_rows, pos_links=(), location_names=None,
+                               employee_emails=None):
     """Match exact primary or linked POS GUIDs to the R365 employee's status."""
     by_pos = index_r365_by_pos(r365_rows)
     employees = {}
     employee_locations = defaultdict(set)
     linked_locations = defaultdict(set)
     names = {uuid_key(key): value for key, value in (location_names or {}).items()}
+    emails = {uuid_key(key): value for key, value in (employee_emails or {}).items()}
     for row in r365_rows:
         employee_id = uuid_key(row.get("employeeId"))
         if not employee_id:
@@ -166,7 +185,9 @@ def build_active_status_review(toast_rows, r365_rows, pos_links=(), location_nam
             "toast_restaurant": toast["restaurant_name"],
             "toast_restaurant_guid": toast["restaurant_guid"], "active_toast_guid": toast["guid"],
             "external_employee_id": toast["externalEmployeeId"], "first_name": toast["firstName"],
-            "last_name": toast["lastName"], "email": toast["email"],
+            "last_name": toast["lastName"],
+            "email": "; ".join(sorted({emails[key] for key in matches if emails.get(key)}, key=str.casefold)),
+            "toast_email": toast["email"],
             "r365_employee_ids": ";".join(sorted(matches)),
             "r365_employee_names": ";".join(
                 " ".join(filter(None, (matches[key].get("firstName"), matches[key].get("lastName"))))
@@ -266,7 +287,14 @@ def active_employee_report(active_status):
     return [{key: states[row["mapping_status"]] if key == "active_state_in_r365" else row[key]
              for key in ACTIVE_EMPLOYEE_COLUMNS}
             for row in active_status
-            if normalized(row["email"]).rpartition("@")[2] not in EXCLUDED_EMAIL_DOMAINS]
+            if normalized(row["toast_email"]).rpartition("@")[2] not in EXCLUDED_EMAIL_DOMAINS]
+
+
+def print_non_active_employees(report):
+    """Print CSV rows needing review; the full report remains on disk."""
+    writer = csv.DictWriter(sys.stdout, fieldnames=ACTIVE_EMPLOYEE_COLUMNS)
+    writer.writeheader()
+    writer.writerows(row for row in report if row["active_state_in_r365"] != "Active")
 
 
 def build_active_exceptions(toast_rows, r365_rows, active_status):
@@ -366,13 +394,18 @@ def main(argv=None):
                      args.r365_modified_start, args.r365_modified_end)
         pos_links = fetch_pos_employee_links()
         logging.info("R365: %d location-specific POS employee links", len(pos_links))
+        employee_emails = fetch_employee_emails()
         active_status = build_active_status_review(toast_rows, r365_rows, pos_links,
-                                                  {row["id"]: row["name"] for row in r365_locations})
+                                                  {row["id"]: row["name"] for row in r365_locations},
+                                                  employee_emails)
         if args.active_only:
             args.output_dir.mkdir(parents=True, exist_ok=True)
             report = active_employee_report(active_status)
             write_csv(args.output_dir / "active_employees_r365.csv", ACTIVE_EMPLOYEE_COLUMNS, report)
-            logging.info("Wrote %d active Toast employees to %s", len(report), args.output_dir / "active_employees_r365.csv")
+            print_non_active_employees(report)
+            non_active_count = sum(row["active_state_in_r365"] != "Active" for row in report)
+            logging.info("Wrote %d active Toast employees to %s; %d non-active in R365",
+                         len(report), args.output_dir / "active_employees_r365.csv", non_active_count)
             return 0
         review = build_review(toast_rows, r365_rows)
         exceptions = build_active_exceptions(toast_rows, r365_rows, active_status)
@@ -391,6 +424,7 @@ def main(argv=None):
         write_csv(args.output_dir / "active_toast_inactive_r365.csv", ACTIVE_STATUS_COLUMNS, inactive)
         write_csv(args.output_dir / "active_toast_missing_r365.csv", ACTIVE_STATUS_COLUMNS, missing)
         write_csv(args.output_dir / "active_employee_exceptions.csv", EXCEPTION_COLUMNS, exceptions)
+        print_non_active_employees(active_employee_report(active_status))
         logging.info("%d archived Toast/R365 matches; %d correction candidates (%d distinct R365 employees); reports: %s",
                      len(review), len(corrections), len({row["r365_employee_id"] for row in corrections}), args.output_dir)
         logging.info("%d additional archived/active matches require manual review", len(manual))

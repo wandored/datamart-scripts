@@ -1,6 +1,9 @@
 """Synthetic cross-system employee mapping cases; no live API calls."""
 
 from pathlib import Path
+from contextlib import redirect_stdout
+import csv
+import io
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,6 +34,50 @@ def r365(pos=1, employee=100, **fields):
 
 
 class EmployeeReviewTests(unittest.TestCase):
+    def test_report_email_comes_from_r365_employee_matched_by_secondary_guid(self):
+        employees = rows(toast(2, False, email="toast@example.invalid"))
+        audit = review.build_active_status_review(
+            employees, [r365()], [{"posid": guid(2), "employee_id": guid(100)}],
+            employee_emails={guid(100): "r365@example.invalid"})
+        self.assertEqual(review.active_employee_report(audit)[0]["email"], "r365@example.invalid")
+
+    def test_no_r365_email_does_not_fall_back_to_toast(self):
+        for mappings in ([], [r365()]):
+            with self.subTest(mappings=mappings):
+                audit = review.build_active_status_review(rows(toast(1, False)), mappings)
+                self.assertEqual(review.active_employee_report(audit)[0]["email"], "")
+
+    def test_email_domain_exclusions_still_use_toast_email(self):
+        audit = review.build_active_status_review(
+            rows(toast(1, False, email="internal@CENTRAARCHY.com ")),
+            [r365()], employee_emails={guid(100): "personal@example.invalid"})
+        self.assertEqual(review.active_employee_report(audit), [])
+
+    def test_multiple_matched_r365_employee_emails_are_preserved(self):
+        audit = review.build_active_status_review(
+            rows(toast(1, False)), [r365(), r365(employee=101)],
+            employee_emails={guid(100): "one@example.invalid", guid(101): "two@example.invalid"})
+        self.assertEqual(review.active_employee_report(audit)[0]["email"], "one@example.invalid; two@example.invalid")
+
+    @patch.object(review, "R365ODataClient")
+    def test_email_fetch_uses_only_employee_id_and_email(self, client):
+        client.return_value.get_all.return_value = [{"employeeId": guid(100), "email": " r365@example.invalid "}]
+        self.assertEqual(review.fetch_employee_emails(), {guid(100): "r365@example.invalid"})
+        client.return_value.get_all.assert_called_once_with("Employee", params={"$select": "employeeId,email"})
+
+    def test_stdout_includes_only_rows_whose_r365_state_is_not_active(self):
+        employees = rows(toast(1, False), toast(2, False), toast(3, False))
+        mappings = [r365(inactive=False), r365(pos=2, employee=101)]
+        report = review.active_employee_report(review.build_active_status_review(employees, mappings))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            review.print_non_active_employees(report)
+        reader = csv.DictReader(io.StringIO(output.getvalue()))
+        result = list(reader)
+        self.assertEqual(reader.fieldnames, list(review.ACTIVE_EMPLOYEE_COLUMNS))
+        self.assertEqual([row["active_toast_guid"] for row in result], [guid(2), guid(3)])
+        self.assertEqual([row["active_state_in_r365"] for row in result], ["Inactive", "No matching GUID"])
+
     def test_secondary_pos_guid_matches_active_employee_and_lists_other_location(self):
         employees = rows(toast(2, False), restaurant="Carolina Roadhouse")
         mappings = [r365(inactive=False, primaryLocation={"id": guid(501), "name": "CD-CHARLESTON"})]
@@ -245,7 +292,8 @@ class EmployeeReviewTests(unittest.TestCase):
     @patch.object(review, "get_locations", return_value=[{"id": guid(1000), "name": "Test"}])
     @patch.object(review, "get_employees", return_value=[r365()])
     @patch.object(review, "fetch_pos_employee_links", return_value=[])
-    def test_command_writes_review_without_database_writes(self, links, employees, locations, rclient, fetch, tclient, configured):
+    @patch.object(review, "fetch_employee_emails", return_value={})
+    def test_command_writes_review_without_database_writes(self, emails, links, employees, locations, rclient, fetch, tclient, configured):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(review.main(["--output-dir", directory]), 0)
             self.assertTrue((Path(directory) / "r365_correction_candidates.csv").exists())

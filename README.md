@@ -193,7 +193,8 @@ fetches and validates without database writes. See [Toast setup](docs/toast-api-
 
 ### R365 requests and retries
 
-R365 GET requests retry timeouts twice, after 2 and 4 seconds. Vendor invoices
+R365 GET requests retry timeouts and connection failures twice, after 2 and 4
+seconds. This includes connections closed before an HTTP response. Vendor invoices
 request 50 headers (plus nested details) per page, with a 15-second connection
 timeout and a 180-second read timeout on every page and retry. Other endpoints
 keep their 60-second timeout. These are inactivity limits, not total runtime limits.

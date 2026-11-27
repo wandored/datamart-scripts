@@ -29,6 +29,49 @@ Collection of utilities and scripts used to manage and update DataMart tables
 - scripts can be run from the command line using:
 python -m src.<script_name>
 
+### Bonus card redemption report
+
+Keep `LoyaltyRewardAccrualDetailReport*.csv` and
+`LoyaltyRewardRedemptionDetailReport*.csv` in `downloads/bonus_cards`.
+Subfolders are also scanned; separate accrual/redemption folders are optional.
+Run again after adding downloads to rebuild the workbook:
+
+```sh
+.venv/bin/python -m src.bonus_card_redemption
+```
+
+The output is `output/bonus_card_redemption.xlsx`. Override the locations with
+`--input-dir PATH` and `--output PATH.xlsx`. Sheets include store and total
+comparisons by accrual year, all years combined, campaign detail, event date
+coverage, source file counts, and calculation notes. Redemptions match accrual
+history by card number and reward campaign and qualify only when accrued in the
+preceding calendar year, before redemption. Add all relevant periods for a
+complete comparison.
+
+Units count unique cards with positive net accrued/redeemed value. Total units
+count distinct cards across stores, so they may differ from the sum of store
+units. Values include signed accrual adjustments and redemption reversals;
+redemption expirations and adjustments appear separately. Store attribution
+uses each event's location, which can differ between issuance and redemption.
+Percentages divide redeemed units/value by accrued units/value and are blank
+when accruals are zero. All reward campaigns are included. Redemptions without a
+qualifying accrual appear in `Unknown Accrual Date Units/Value`, excluded from
+eligible redeemed units/value and percentages. The `Accrual Exceptions` sheet
+separates missing history, accruals after redemption, ambiguous history, and
+known outside-year use (for example, 2024 accruals redeemed in 2026).
+
+`eGift` is the online purchase channel. Redemption-source rows attributed to
+`eGift`, including expirations, are excluded from report metrics. The
+`eGift Redemptions` and `eGift All Years` sheets show units and net value by
+physical redemption store for cards traced to eGift accruals. These sheets
+include outside-year use; the exceptions sheet identifies those cases. Cards
+without supplied accrual history cannot be identified as online purchases.
+
+Overlapping exports retain the largest occurrence count of each identical row
+in any one file, preserving repeated rows within a single export. Exports lack
+a transaction ID; replace superseded files if a later export corrects existing
+rows. The report never changes input files or connects to a database.
+
 ### R365 sync modes
 
 ```sh

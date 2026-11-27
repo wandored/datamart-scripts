@@ -105,9 +105,9 @@ def stage_dataframe(db, df, table_name, temp_table):
         )
     )
     db.executemany(
-        sql.SQL("INSERT INTO {} ({}) VALUES %s").format(
-            sql.Identifier("pg_temp", temp_table), columns
-        ).as_string(db.conn),
+        sql.SQL("INSERT INTO {} ({}) VALUES %s")
+        .format(sql.Identifier("pg_temp", temp_table), columns)
+        .as_string(db.conn),
         dataframe_records(df),
     )
 
@@ -312,9 +312,18 @@ def update_transaction_detail(start, end, db):
         values = dataframe_records(
             df[
                 [
-                    "transactionid", "locationid", "glaccountid", "itemid",
-                    "credit", "debit", "amount", "quantity", "previouscounttotal",
-                    "adjustment", "unitofmeasurename", "date",
+                    "transactionid",
+                    "locationid",
+                    "glaccountid",
+                    "itemid",
+                    "credit",
+                    "debit",
+                    "amount",
+                    "quantity",
+                    "previouscounttotal",
+                    "adjustment",
+                    "unitofmeasurename",
+                    "date",
                 ]
             ]
         )
@@ -470,8 +479,14 @@ def update_sales_detail(start, end, db):
             db,
             df[
                 [
-                    "salesdetailid", "date", "location", "dailysalessummaryid",
-                    "salesaccount", "menuitem", "quantity", "amount",
+                    "salesdetailid",
+                    "date",
+                    "location",
+                    "dailysalessummaryid",
+                    "salesaccount",
+                    "menuitem",
+                    "quantity",
+                    "amount",
                 ]
             ],
             "sales_detail",

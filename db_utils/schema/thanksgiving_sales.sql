@@ -5,12 +5,12 @@ SELECT
 	cr.name AS restaurant,
 	td.name AS dining_option,
 	ts.display_name,
-	sum(ts.quantity) as orders,
-	sum(ts.receipt_line_price) as price,
-	(sum(ts.receipt_line_price) * sum(ts.quantity)) as total
+	sum(ts.quantity_sold) as orders,
+	sum(ts.net_sales) as price,
+	sum(ts.net_sales) as total
 FROM toast.selections ts
 JOIN core.calendar cc
-	ON cc.date = DATE(ts.created_date)
+	ON cc.date = ts.business_date
 JOIN core.restaurants cr
 	ON cr.toast_guid = ts.restaurant_id
 JOIN toast.dining_options td
@@ -20,5 +20,5 @@ WHERE ts.display_name LIKE '%Thanksgiving%'
 	AND cc.year = 2026
 	AND cc.period >= 10
 	AND cc.week >= 1
-GROUP BY cc.year, cc.period, cc.week, cr.name, td.name, ts.display_name, ts.created_date
+GROUP BY cc.year, cc.period, cc.week, cr.name, td.name, ts.display_name, ts.business_date
 ORDER BY cc.period, cc.week

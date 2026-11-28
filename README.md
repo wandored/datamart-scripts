@@ -257,6 +257,11 @@ entries, and shifts use the selected business dates. Toast retains its explicit
 business-date commands and restaurants-only no-argument default. Its `--dry-run`
 fetches and validates without database writes. See [Toast setup](docs/toast-api-update.md).
 
+`toast.selections` contains daily aggregates of menu items and child selections.
+Existing databases require the review-only selections rebuild before running the
+updated importer. See [daily selections](docs/toast-selections-daily.md) for the
+grain, measures, replacement behavior, and migration/reconciliation steps.
+
 ### R365 requests and retries
 
 R365 GET requests retry timeouts and connection failures twice, after 2 and 4

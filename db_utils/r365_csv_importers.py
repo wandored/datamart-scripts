@@ -1,10 +1,11 @@
 """CSV adapters for R365 resources without API endpoints.
 
 Return normalized frames separately from database writes so future API adapters
-can supply the same columns. Export dates remain text; no timezone is supplied.
+can supply the same columns. Export timestamps have no timezone information.
 """
 
 import csv
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import re
 from pathlib import Path
@@ -28,6 +29,27 @@ MENU_ITEM_COLUMNS = {
     "Category 2": "category_2", "Category 3": "category_3",
     "Created on": "created_on", "Modified on": "modified_on",
 }
+
+
+def _convert_export_datetimes(frame, path):
+    """Parse R365's US export times without inventing a timezone."""
+    def parse(value, column):
+        if value is None or not value.strip():
+            return None
+        for fmt in ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %I:%M %p"):
+            try:
+                return datetime.strptime(value.strip(), fmt)
+            except ValueError:
+                pass
+        raise ValueError(f"{path}: invalid datetime in {column}")
+
+    for column in ("created_on", "modified_on"):
+        # Keep Python datetime/None values, including for empty or all-null exports.
+        frame[column] = pd.Series(
+            [parse(value, column) for value in frame[column]],
+            index=frame.index, dtype=object,
+        )
+    return frame
 
 
 def _read_csv(path, columns, *, uuid_columns, boolean_columns, integer_columns=(),
@@ -71,7 +93,7 @@ def _read_csv(path, columns, *, uuid_columns, boolean_columns, integer_columns=(
     for column in unique:
         if frame[column].duplicated().any():
             raise ValueError(f"{path}: duplicate {column}; import aborted")
-    return frame
+    return _convert_export_datetimes(frame, path)
 
 
 def get_pos_items_csv(path=DOWNLOADS / "PosItems.csv"):
@@ -158,11 +180,12 @@ def _read_recipe_csv(path, columns, keys, numbers=(), booleans=()):
             raise ValueError(f"{path}: invalid recipe ID") from None
     if frame.duplicated(list(keys)).any():
         raise ValueError(f"{path}: duplicate conflict keys {keys}; import aborted")
-    return frame.astype(object).where(pd.notna(frame), None)
+    frame = frame.astype(object).where(pd.notna(frame), None)
+    return _convert_export_datetimes(frame, path)
 
 
 def get_recipe_items_csv(path=DOWNLOADS / "RecipeItems.csv"):
-    """Return all recipe fields; export timestamps remain unmodified text."""
+    """Return all recipe fields with timezone-naive export datetimes."""
     return _read_recipe_csv(path, RECIPE_COLUMNS, ("id",), RECIPE_NUMBERS, RECIPE_BOOLEANS)
 
 

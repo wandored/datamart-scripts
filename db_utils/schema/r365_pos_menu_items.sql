@@ -12,8 +12,8 @@ CREATE TABLE IF NOT EXISTS r365.pos_items (
     plu text,
     type text,
     menu_item text,
-    created_on text,
-    modified_on text,
+    created_on timestamp without time zone,
+    modified_on timestamp without time zone,
     is_menu_item boolean,
     modified_by text,
     created_by text
@@ -29,8 +29,8 @@ CREATE TABLE IF NOT EXISTS r365.menu_items (
     category_1 text,
     category_2 text,
     category_3 text,
-    created_on text,
-    modified_on text
+    created_on timestamp without time zone,
+    modified_on timestamp without time zone
 );
 
 COMMENT ON COLUMN r365.pos_items.pos_item_id IS

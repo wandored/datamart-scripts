@@ -33,9 +33,9 @@ CREATE TABLE IF NOT EXISTS r365.recipe_items (
     each_uofm text,
     measure_type text,
     created_by text,
-    created_on text,
+    created_on timestamp without time zone,
     modified_by text,
-    modified_on text,
+    modified_on timestamp without time zone,
     PRIMARY KEY (id)
 );
 
@@ -47,8 +47,8 @@ CREATE TABLE IF NOT EXISTS r365.ingredients (
     yield_percent numeric,
     instructions text,
     created_by text,
-    created_on text,
+    created_on timestamp without time zone,
     modified_by text,
-    modified_on text,
+    modified_on timestamp without time zone,
     PRIMARY KEY (recipe, item, uofm)
 );

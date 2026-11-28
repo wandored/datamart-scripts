@@ -29,6 +29,53 @@ Collection of utilities and scripts used to manage and update DataMart tables
 - scripts can be run from the command line using:
 python -m src.<script_name>
 
+### Bonus card redemption report
+
+Keep `LoyaltyRewardAccrualDetailReport*.csv` and
+`LoyaltyRewardRedemptionDetailReport*.csv` in `downloads/bonus_cards`.
+Subfolders are also scanned; separate accrual/redemption folders are optional.
+Run again after adding downloads to rebuild the workbook:
+
+```sh
+.venv/bin/python -m src.bonus_card_redemption
+```
+
+The output is `output/bonus_card_redemption.xlsx`. Override the locations with
+`--input-dir PATH` and `--output PATH.xlsx`. Sheets include store and total
+comparisons by accrual year, all years combined, campaign detail, event date
+coverage, source file counts, and calculation notes. Redemptions match accrual
+history by card number and reward campaign and qualify only when accrued in the
+preceding calendar year, before redemption. Add all relevant periods for a
+complete comparison.
+
+Units count unique cards with positive net accrued/redeemed value. Total units
+count distinct cards across stores, so they may differ from the sum of store
+units. Values include signed accrual adjustments and redemption reversals;
+redemption expirations and adjustments appear separately. Store attribution
+uses each event's location, which can differ between issuance and redemption.
+Percentages divide redeemed units/value by accrued units/value and are blank
+when accruals are zero. All reward campaigns are included. Redemptions without a
+qualifying accrual appear in `Unknown Accrual Date Units/Value`, excluded from
+eligible redeemed units/value and percentages. The `Accrual Exceptions` sheet
+separates missing history, accruals after redemption, ambiguous history, and
+known outside-year use (for example, 2024 accruals redeemed in 2026).
+
+`eGift` is the online purchase channel. Redemption-source rows attributed to
+`eGift`, including expirations, are excluded from report metrics. The
+`eGift Redemptions` and `eGift All Years` sheets show units and net value by
+physical redemption store for cards traced to eGift accruals. These sheets
+include outside-year use; the exceptions sheet identifies those cases. Cards
+without supplied accrual history cannot be identified as online purchases.
+
+Overlapping exports retain the largest occurrence count of each identical row
+in any one file, preserving repeated rows within a single export. Exports lack
+a transaction ID; replace superseded files if a later export corrects existing
+rows. The report never changes input files or connects to a database.
+
+For a standalone Toast employee inventory, duplicate-email/status review, and
+R365 archived POS ID correction list,
+see [Toast employee duplicate review](docs/toast-employee-duplicates.md).
+
 ### R365 sync modes
 
 ```sh
@@ -115,7 +162,8 @@ All exported columns are retained with explicit snake-case names. POS `Menu Item
 is stored as the name supplied by the export, not inferred as a menu UUID.
 Menu `Recipe Id` is a nullable UUID. Identifiers such as PLU, SKU, and barcode
 remain text to preserve leading zeroes. Yes/No flags become booleans; blank fields
-become SQL NULL; export timestamps remain text because no timezone is supplied.
+become SQL NULL. Export timestamps use `timestamp without time zone`, preserving
+the exported local time without assuming a timezone.
 
 Selected files are validated before writes or API requests. Missing files,
 changed headers, malformed values, or duplicate IDs fail the import; duplicate
@@ -139,12 +187,34 @@ and reusing an old file reimports its old values.
 Recipe items upsert by the exported UUID. Ingredients have no exported ID and
 upsert by `(recipe, item, uofm)`; quantities and other fields update in place.
 All exported fields are retained with explicit snake-case column names; dates
-remain export text because the files provide no timezone. Both tables commit
+use `timestamp without time zone` because the files provide no timezone. Both tables commit
 together. Rows absent from subsequent files remain stored, including old ingredient
 keys after a rename or unit change. Existing public reporting tables are unchanged.
 `db_utils/r365_csv_importers.py` handles CSV retrieval and normalization separately
 from `sync_recipe_tables`, allowing future API adapters to supply the same frames.
 When ingredient API IDs become available, their key mapping will need a migration.
+
+### Existing CSV table datetime migration
+
+For existing installations, stop CSV imports and apply
+[`db_utils/schema/r365_csv_datetime_migration.sql`](db_utils/schema/r365_csv_datetime_migration.sql)
+before importing again:
+
+```sh
+psql --dbname YOUR_DATABASE -v ON_ERROR_STOP=1 -f db_utils/schema/r365_csv_datetime_migration.sql
+```
+
+This converts `created_on` and `modified_on` in `r365.recipe_items`,
+`r365.ingredients`, `r365.menu_items`, and `r365.pos_items` from text to
+`timestamp without time zone` in one transaction. Stored US month/day/year times
+are preserved; blank dates become NULL. Invalid dates or dependent views block
+the migration and roll back all four table changes. No rows are deleted, and
+keys and constraints are preserved. Reapplying the table creation files alone
+does not change existing column types.
+
+The CSV loaders accept US dates with hours/minutes and optional seconds plus
+AM/PM. Invalid dates fail validation before writes. Blank dates remain NULL.
+For example, `ORDER BY modified_on DESC NULLS LAST` sorts chronologically.
 
 ### R365 API date filters
 
@@ -187,9 +257,15 @@ entries, and shifts use the selected business dates. Toast retains its explicit
 business-date commands and restaurants-only no-argument default. Its `--dry-run`
 fetches and validates without database writes. See [Toast setup](docs/toast-api-update.md).
 
+`toast.selections` contains daily aggregates of menu items and child selections.
+Existing databases require the review-only selections rebuild before running the
+updated importer. See [daily selections](docs/toast-selections-daily.md) for the
+grain, measures, replacement behavior, and migration/reconciliation steps.
+
 ### R365 requests and retries
 
-R365 GET requests retry timeouts twice, after 2 and 4 seconds. Vendor invoices
+R365 GET requests retry timeouts and connection failures twice, after 2 and 4
+seconds. This includes connections closed before an HTTP response. Vendor invoices
 request 50 headers (plus nested details) per page, with a 15-second connection
 timeout and a 180-second read timeout on every page and retry. Other endpoints
 keep their 60-second timeout. These are inactivity limits, not total runtime limits.

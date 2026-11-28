@@ -81,52 +81,24 @@ CREATE TABLE IF NOT EXISTS toast.checks (
 CREATE INDEX IF NOT EXISTS checks_order_id_idx ON toast.checks (order_id);
 
 CREATE TABLE IF NOT EXISTS toast.selections (
-    id UUID NOT NULL,
-    order_id UUID NOT NULL,
+    business_date DATE NOT NULL,
     restaurant_id UUID NOT NULL,
-    business_date DATE,
-    check_id UUID NOT NULL,
-    parent_selection_id UUID,
     item_id UUID,
-    item_group_id UUID,
-    option_group_id UUID,
-    pre_modifier_id UUID,
-    sales_category_id UUID,
     dining_option_id UUID,
-    void_reason_id UUID,
-    refund_transaction_id UUID,
-    display_name TEXT,
-    plu TEXT,
-    pre_modifier_plu TEXT,
-    sales_category_plu TEXT,
-    unit_of_measure TEXT,
+    sales_category_id UUID,
     selection_type TEXT,
-    fulfillment_status TEXT,
-    tax_inclusion TEXT,
-    option_group_pricing_mode TEXT,
-    quantity NUMERIC,
-    pre_discount_price NUMERIC,
-    price NUMERIC,
-    receipt_line_price NUMERIC,
-    open_price_amount NUMERIC,
-    external_price_amount NUMERIC,
-    tax NUMERIC,
-    guest_count_weight NUMERIC,
+    display_name TEXT,
+    selection_count BIGINT NOT NULL CHECK (selection_count > 0),
+    quantity_sold NUMERIC,
+    net_sales NUMERIC,
     refund_amount NUMERIC,
-    tax_refund_amount NUMERIC,
-    seat_number INTEGER,
-    voided BOOLEAN,
-    deferred BOOLEAN,
-    void_date TIMESTAMPTZ,
-    created_date TIMESTAMPTZ,
-    modified_date TIMESTAMPTZ,
-    void_business_date DATE,
+    tax_amount NUMERIC,
     last_synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT selections_pkey PRIMARY KEY (id)
+    CONSTRAINT selections_daily_grain UNIQUE NULLS NOT DISTINCT (
+        business_date, restaurant_id, item_id, dining_option_id,
+        sales_category_id, selection_type
+    )
 );
-CREATE INDEX IF NOT EXISTS selections_order_id_idx ON toast.selections (order_id);
-CREATE INDEX IF NOT EXISTS selections_check_id_idx ON toast.selections (check_id);
-CREATE INDEX IF NOT EXISTS selections_parent_selection_id_idx ON toast.selections (parent_selection_id);
 
 CREATE TABLE IF NOT EXISTS toast.payments (
     id UUID NOT NULL,

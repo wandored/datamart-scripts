@@ -288,7 +288,7 @@ def main(product_mix_csv, menu_analysis_csv, sort_unit):
             df_pmix = add_new_row(location, menu_item, cost, df_pmix)
         price_dict[key] = df_pmix
 
-    directory = "/home/wandored/Projects/menu-engineering/output/"
+    directory = "/home/wandored/Projects/output"
     for store in store_list:
         df_menu = pd.merge(
             product_dict[store],
@@ -429,5 +429,5 @@ if __name__ == "__main__":
     main(product_mix, menu_price_analysis, sort_unit)
 
     os.system(
-        "cp /home/wandored/Projects/menu-engineering/output/*.xlsx /home/wandored/Sync/ReportData/"
+        "cp /home/wandored/Projects/output/*.xlsx /home/wandored/Sync/ReportData/"
     )

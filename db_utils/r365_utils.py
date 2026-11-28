@@ -55,10 +55,18 @@ class R365Client:
 
     def request(self, method, endpoint, params=None, json=None, timeout=60):
 
+        base = urlsplit(self.base_url)
         if endpoint.startswith("http"):
             url = endpoint
+            target = urlsplit(url)
+            if (
+                base.scheme == "https" and target.scheme == "http"
+                and target.hostname == base.hostname and target.port in (None, 80)
+            ):
+                # R365 can return same-host HTTP continuation links. Keep the
+                # configured HTTPS origin and preserve the opaque query.
+                url = target._replace(scheme=base.scheme, netloc=base.netloc).geturl()
         else:
-            base = urlsplit(self.base_url)
             if base.path and endpoint.startswith(f"{base.path}/"):
                 # Continuation links can already include the /public base path.
                 url = f"{base.scheme}://{base.netloc}{endpoint}"
@@ -78,12 +86,13 @@ class R365Client:
                     timeout=timeout,
                 )
                 break
-            except requests.Timeout:
+            except (requests.Timeout, requests.ConnectionError) as exc:
                 if attempt == attempts - 1:
                     raise
                 delay = 2 ** (attempt + 1)
+                reason = "timed out" if isinstance(exc, requests.Timeout) else "connection failed"
                 print(
-                    f"R365 GET timed out; retrying the same page in {delay}s "
+                    f"R365 GET {reason}; retrying the same page in {delay}s "
                     f"(attempt {attempt + 2}/{attempts})."
                 )
                 time.sleep(delay)

@@ -12,7 +12,19 @@ from db_utils.dbconnect import DatabaseConnection
 
 
 class ToastClient:
-    def __init__(self, load_locations=True):
+    def __init__(self, load_locations=True, credential_profile="default"):
+        if credential_profile == "labor":
+            self.client_id = Config.TOAST_LBR_ID
+            self.client_secret = Config.TOAST_LBR_SECRET
+            self.token_cache_file = Config.TOAST_LBR_TOKEN_CACHE_FILE
+            if not self.client_id or not self.client_secret:
+                raise ValueError("Labor credentials require TOAST_LBR_ID and TOAST_LBR_SECRET")
+        elif credential_profile == "default":
+            self.client_id = Config.CLIENT_ID
+            self.client_secret = Config.CLIENT_SECRET
+            self.token_cache_file = Config.TOKEN_CACHE_FILE
+        else:
+            raise ValueError("Unknown Toast credential profile")
         self.api_access_url = Config.TOAST_API_ACCESS_URL
         self.access_token = self.generate_access_token()
         # New source updaters select their own explicitly scoped locations.
@@ -65,9 +77,10 @@ class ToastClient:
         """
         Fetches the OAuth2 access token required to authenticate API requests.
         """
+        cache_file = getattr(self, "token_cache_file", Config.TOKEN_CACHE_FILE)
         try:
-            if os.path.exists(Config.TOKEN_CACHE_FILE):
-                with open(Config.TOKEN_CACHE_FILE) as f:
+            if os.path.exists(cache_file):
+                with open(cache_file) as f:
                     cache = json.load(f)
                     token = cache.get("token")
                     if isinstance(token, dict):
@@ -86,8 +99,8 @@ class ToastClient:
         }
         data = {
             "userAccessType": Config.USER_ACCESS_TYPE,
-            "clientId": Config.CLIENT_ID,
-            "clientSecret": Config.CLIENT_SECRET,
+            "clientId": getattr(self, "client_id", Config.CLIENT_ID),
+            "clientSecret": getattr(self, "client_secret", Config.CLIENT_SECRET),
         }
 
         try:
@@ -96,7 +109,7 @@ class ToastClient:
             token = response.json().get("token")
 
             if token:
-                with open(Config.TOKEN_CACHE_FILE, "w") as f:
+                with open(cache_file, "w") as f:
                     json.dump({"token": token}, f)
                 logging.info("Fetched new access token")
                 return token

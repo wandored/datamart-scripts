@@ -3,6 +3,19 @@
 This repository contains Python data integration, ETL, reporting, and analytics code primarily involving Toast, Restaurant365 (R365), PostgreSQL, pandas, and SQLAlchemy.
 This repository is going to be deprecated and replaced with multiple new repositories including datamart-ingestion.
 
+## Database migration policy
+
+* Unless the user specifically requests otherwise, all new scripts write to
+  `DataMart-V2` using `/etc/datamart-scripts/datamart_config.json`.
+* Use `db_utils.v2_config.load_database_parameters` and pass the result explicitly
+  to `DatabaseConnection(connection_parameters=...)`. Never fall back to legacy credentials.
+* Existing scripts remain active with their current configuration until reviewed.
+* Track script reviews and conversions in `docs/script-migration-tracker.md`.
+  A copied script remains active; copying does not authorize archiving.
+* Move scripts into `archive/` only when the user explicitly names them for archival.
+* Register future converted manual updates in `src/run_v2_updates.py`.
+  CSV downloads and the weekly update command remain manual; do not schedule them.
+
 ## Runtime and Stack
 
 * Python 3.14

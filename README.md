@@ -29,6 +29,50 @@ Collection of utilities and scripts used to manage and update DataMart tables
 - scripts can be run from the command line using:
 python -m src.<script_name>
 
+### Manual DataMart-V2 updates
+
+After downloading the weekly R365 exports to `downloads/RecipeItems.csv` and
+`downloads/ingredients.csv`, run all converted manual updates with:
+
+```sh
+.venv/bin/python -m src.run_v2_updates
+```
+
+Validate both CSVs without opening the configuration file or a database connection:
+
+```sh
+.venv/bin/python -m src.run_v2_updates --dry-run
+```
+
+The current runner calls `src.update_recipe_csvs`. Run that module directly to
+override input files with `--recipe-items-csv PATH` and `--ingredients-csv PATH`.
+Default downloads resolve relative to this repository. Both exports must use the
+full R365 export headers defined in `db_utils/r365_csv_importers.py`.
+
+New scripts use `/etc/datamart-scripts/datamart_config.json`; the
+`PSYCOPG2_DATABASE` value in that file supplies the actual PostgreSQL database name
+for DataMart-V2. The JSON uses the existing `HOST_SERVER`,
+`PSYCOPG2_DATABASE`, `PSYCOPG2_USER`, and `PSYCOPG2_PASS` setting names. The new
+runner never uses `.env/pgdb_config.json` and stops if any update fails.
+
+The recipe importer validates both CSVs before connecting, preserves all source
+fields, and upserts `r365.recipe_items` by `id` and `r365.ingredients` by
+`(recipe, item, uofm)` in one transaction. Either both writes commit or both roll
+back. Rows absent from a later export remain stored, including old ingredient
+keys after a rename. Header-only exports make no changes. Invalid or duplicate
+keys fail the entire import. Counts report total upserted rows, without splitting
+inserts from updates. The legacy ingredient script's costing, substitutions, and
+report generation remain separate work to review.
+
+Tables and their conflict constraints must already exist. The reference definition
+is [r365_recipes.sql](db_utils/schema/r365_recipes.sql); this command does not
+create or alter tables. No live database update or schema change is part of the
+script conversion. Legacy commands, including `src.run_all_updates`, remain active.
+
+See the [script migration tracker](docs/script-migration-tracker.md) for review,
+copying, and archive status. Scripts move to [archive/](archive/README.md) only
+when explicitly requested. These CSV imports and their weekly invocation are manual.
+
 ### Bonus card redemption report
 
 Keep `LoyaltyRewardAccrualDetailReport*.csv` and

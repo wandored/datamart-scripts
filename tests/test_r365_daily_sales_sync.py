@@ -8,7 +8,7 @@ from uuid import UUID
 from requests import HTTPError, Response
 
 import test_r365_invoice_sync as invoice_tests
-from src.r365_sync import (
+from archive.src.r365_sync import (
     daily_sales,
     dates,
     sales_account,

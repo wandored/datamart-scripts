@@ -1,5 +1,10 @@
 # Daily Toast selections
 
+> Archived on 2026-12-08: legacy `toast`/`r365` ingestion writers are now
+> under `archive/src/` and replaced by datamart-ingestion. Commands and
+> schema instructions below are historical reference, not active run instructions.
+> V2 manual CSV imports remain in `src.run_v2_updates`.
+
 The aggregation is ported from `datamart-ingestion` commit `d8d2a1e`.
 `toast.selections` stores one row per `(business_date, restaurant_id, item_id,
 dining_option_id, sales_category_id, selection_type)`. PostgreSQL 15's `UNIQUE

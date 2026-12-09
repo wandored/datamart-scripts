@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import psycopg2
 
-from src.r365_sync import daily_sales
+from archive.src.r365_sync import daily_sales
 from test_r365_daily_sales_sync import page, ticket, uid
 
 

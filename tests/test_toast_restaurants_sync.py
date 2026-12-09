@@ -13,9 +13,9 @@ import psycopg2
 import requests
 
 from db_utils.toast_utils import ToastClient
-from src.toast_sync import restaurants as module
+from archive.src.toast_sync import restaurants as module
 
-dispatcher = importlib.import_module("src.toast-api-update")
+dispatcher = importlib.import_module("archive.src.toast-api-update")
 
 
 def restaurant(number=1):
@@ -66,7 +66,7 @@ class RestaurantTests(unittest.TestCase):
         self.assertEqual(len(write.call_args.args[0]), 1)
 
     def test_dry_run_and_empty_write_do_not_connect(self):
-        with patch("src.toast_sync.writing.DatabaseConnection") as db:
+        with patch("archive.src.toast_sync.writing.DatabaseConnection") as db:
             self.assertEqual(module.upsert_restaurants([]), {"inserted": 0, "updated": 0})
             client = Mock()
             client.get_restaurant.return_value = restaurant()

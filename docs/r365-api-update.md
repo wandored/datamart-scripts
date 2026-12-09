@@ -1,5 +1,10 @@
 The primary `src.r365-api-update` command retains its daily, weekly, bulk, labor, and CSV modes. This document describes the optional resource dispatcher.
 
+> Archived on 2026-12-08: legacy `toast`/`r365` ingestion writers are now
+> under `archive/src/` and replaced by datamart-ingestion. Commands and
+> schema instructions below are historical reference, not active run instructions.
+> V2 manual CSV imports remain in `src.run_v2_updates`.
+
 # R365 API updates
 
 `src.r365_sync.dispatcher` dispatches modules under `src/r365_sync`, following the

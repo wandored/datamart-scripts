@@ -13,7 +13,7 @@ from db_utils.r365_csv_importers import (
     POS_ITEM_COLUMNS, MENU_ITEM_COLUMNS, get_pos_items_csv, get_menu_items_csv,
 )
 
-module = importlib.import_module('src.r365-api-update')
+module = importlib.import_module('archive.src.r365-api-update')
 
 
 class CsvImportTests(unittest.TestCase):

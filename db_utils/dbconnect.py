@@ -5,8 +5,6 @@ from psycopg2 import sql
 from psycopg2.extras import DictCursor, execute_values
 from psycopg2.extras import register_uuid
 
-from db_utils.config import Config
-
 register_uuid()
 
 
@@ -32,21 +30,29 @@ class DatabaseConnection:
     - Transaction is committed on successful __exit__.
     - Transaction is rolled back if an exception occurs.
     - Methods require an active context.
+    - Explicit connection_parameters bypass legacy configuration entirely.
     """
 
-    def __init__(self, autocommit: bool = False):
+    def __init__(self, autocommit: bool = False, *, connection_parameters=None):
         self.autocommit = autocommit
+        self.connection_parameters = connection_parameters
         self.conn: Optional[psycopg2.extensions.connection] = None
         self.cur: Optional[DictCursor] = None
 
     def __enter__(self) -> "DatabaseConnection":
+        parameters = self.connection_parameters
+        if parameters is None:
+            # Legacy settings are loaded only for callers using the legacy default.
+            from db_utils.config import Config
+
+            parameters = {
+                "host": Config.HOST_SERVER,
+                "database": Config.PSYCOPG2_DATABASE,
+                "user": Config.PSYCOPG2_USER,
+                "password": Config.PSYCOPG2_PASS,
+            }
         try:
-            self.conn = psycopg2.connect(
-                host=Config.HOST_SERVER,
-                database=Config.PSYCOPG2_DATABASE,
-                user=Config.PSYCOPG2_USER,
-                password=Config.PSYCOPG2_PASS,
-            )
+            self.conn = psycopg2.connect(**parameters)
 
             self.cur = self.conn.cursor(cursor_factory=DictCursor)
 
@@ -55,7 +61,7 @@ class DatabaseConnection:
 
             return self
 
-        except Exception as e:
+        except Exception:
             try:
                 if self.cur:
                     self.cur.close()
@@ -68,7 +74,7 @@ class DatabaseConnection:
             except Exception:
                 pass
 
-            raise ConnectionError(f"Failed to connect: {e}") from e
+            raise ConnectionError("Database connection failed") from None
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:

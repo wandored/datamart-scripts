@@ -4,10 +4,10 @@ import importlib
 import unittest
 from unittest.mock import Mock, patch
 
-from src.r365_sync import locations, transactions
+from archive.src.r365_sync import locations, transactions
 
 
-module = importlib.import_module("src.r365_sync.dispatcher")
+module = importlib.import_module("archive.src.r365_sync.dispatcher")
 
 
 class DispatcherTests(unittest.TestCase):

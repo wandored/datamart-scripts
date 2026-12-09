@@ -1,21 +1,27 @@
 # Source Script Inventory
 
-Based on the current code, `src` contains **31 standalone scripts** plus the
-`toast_sync` support package. These descriptions reflect the implementation;
-the scripts were inspected, not executed, for this inventory.
+Legacy `toast`/`r365` schema ingestion was archived on 2026-12-08 in favor of
+datamart-ingestion. Historical entries are labeled below; exact archived paths
+are in [the migration tracker](script-migration-tracker.md). Public-schema writers
+and V2 manual updates remain active.
 
 ## API imports and synchronization
 
 | Script | Description |
 |---|---|
-| `r365-api-update.py` | Main R365 importer: daily modification updates, weekly updates, fiscal bulk imports, and POS/menu CSV imports. |
-| `toast-api-update.py` | Main Toast importer for restaurants, orders, labor, and configuration, with daily, weekly, and fiscal-period modes. |
+| `archive/src/r365-api-update.py` | Archived: main R365 importer: daily modification updates, weekly updates, fiscal bulk imports, and POS/menu CSV imports. |
+| `archive/src/toast-api-update.py` | Archived: main Toast importer for restaurants, orders, labor, and configuration, with daily, weekly, and fiscal-period modes. |
 | `bulk-table-update.py` | Older bulk importer for R365 transactions, transaction details, labor, and sales data into public tables. |
 | `odata-table-update.py` | Updates older reference tables for GL accounts, jobs, locations, companies, items, and sales accounts. |
 | `r365-api-request.py` | Diagnostic utility for inspecting R365 responses; currently exports vendor invoice data. |
 | `run_all_updates.py` | Runs a predefined sequence of older reference, recipe, and costing updates, stopping on the first failure. |
 
 ## Menu items, recipes, and costing
+
+The V2 runner `run_v2_updates.py` calls `update_recipe_csvs.py`, then
+`update_menu_csvs.py`, then `menu-mapping.py`. All three use explicit V2
+configuration; the mapping command inserts new mappings by default and supports
+`--dry-run` for a read-only preview.
 
 | Script | Description |
 |---|---|
@@ -55,9 +61,12 @@ the scripts were inspected, not executed, for this inventory.
 | `holiday_table_update.py` | Imports holiday names, dates, keys, and offsets from `holiday_table.csv`. |
 | `upload_csv_to_db.py` | Generic utility that appends a CSV to a specified database schema and table. |
 
-## Support modules in `src/toast_sync/`
+## Archived Toast support modules
 
-These are used by `toast-api-update.py`, rather than run individually.
+The writer modules below are now in `archive/src/toast_sync/`. Only the read-only
+`locations.py` and package initializer remain in `src/toast_sync/` for reports.
+`src/r365_sync/` similarly retains only the generic V2 write helper and package
+initializer; its legacy ingestion modules are under `archive/src/r365_sync/`.
 
 | Module | Description |
 |---|---|
@@ -69,7 +78,7 @@ These are used by `toast-api-update.py`, rather than run individually.
 | `dates.py` | Provides shared business-date arguments and validation. |
 | `values.py` | Validates and converts UUIDs, timestamps, numbers, and nested source values. |
 | `writing.py` | Provides shared transactional bulk-upsert logic. |
-| `__init__.py` | Defines the Toast synchronization package. |
+| `__init__.py` | Defines the active read-only reporting support package. |
 
 ## Compatibility note
 

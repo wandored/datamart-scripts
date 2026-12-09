@@ -14,13 +14,13 @@ from uuid import UUID
 import psycopg2
 import requests
 
-from src.toast_sync import configuration as config
+from archive.src.toast_sync import configuration as config
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 14, 12, tzinfo=UTC)
 RID = UUID(int=700001)
 LOCATIONS = [{"id": 1, "toast_guid": RID}]
-dispatcher = importlib.import_module("src.toast-api-update")
+dispatcher = importlib.import_module("archive.src.toast-api-update")
 
 
 def record(number=1, **kwargs):
@@ -59,7 +59,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(row["percentage"], Decimal(0))
         client.request.return_value = response({})
         with patch.object(config, "upsert_rows", wraps=config.upsert_rows), \
-                patch("src.toast_sync.writing.DatabaseConnection") as db:
+                patch("archive.src.toast_sync.writing.DatabaseConnection") as db:
             counts = config.sync(client, LOCATIONS, resources=["tip_withholding"], last_modified=NOW)
         self.assertEqual(counts["returned"], 0)
         self.assertEqual(counts["api_errors"], 0)
@@ -133,7 +133,7 @@ class ConfigurationTests(unittest.TestCase):
             counts = config.sync(client, LOCATIONS, dry_run=True, resources=["menu_items"])
             self.assertEqual(counts["returned"], 1)
             write.assert_not_called()
-        with patch("src.toast_sync.writing.DatabaseConnection") as db:
+        with patch("archive.src.toast_sync.writing.DatabaseConnection") as db:
             client.request.return_value = response([])
             config.sync(client, LOCATIONS, resources=["menu_items"])
             db.assert_not_called()

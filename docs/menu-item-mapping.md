@@ -1,5 +1,29 @@
 # Toast / R365 menu-item mapping
 
+## DataMart-V2
+
+`src.menu-mapping` reuses the legacy matching and insert-only rules below with an
+explicit DataMart-V2 connection from `/etc/datamart-scripts/datamart_config.json`.
+It never loads legacy credentials. Run a preview or insert new mappings with:
+
+```sh
+.venv/bin/python -m src.menu-mapping --dry-run
+.venv/bin/python -m src.menu-mapping
+```
+
+This new command writes by default. Its default report is
+`output/v2_menu_mapping_review.csv`; override it with `--report PATH`.
+Preview reads the V2 database but does not require the mapping table to exist.
+For writes, apply `db_utils/schema/core_menu_item_mapping.sql` to V2 first.
+Source tables and restaurant links must already exist in V2.
+
+`src.run_v2_updates` imports recipe CSVs, then menu/POS CSVs, then runs this
+mapping command. Each step commits independently and failure stops the runner.
+`--dry-run` propagates to each step: CSV validation is offline; mapping uses a
+read-only V2 transaction. The legacy commands below remain active.
+
+## Legacy command
+
 `src.menu-item-map` links each restaurant-scoped Toast menu-item UUID to the
 concept-level R365 menu-item UUID and numeric POS item ID. It reads the imported
 tables, not the external APIs or CSV downloads.

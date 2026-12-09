@@ -9,8 +9,7 @@ from uuid import UUID
 
 import requests
 
-from db_utils.toast_utils import ToastClient
-from src.toast_sync.labor import fetch_employees
+from db_utils.toast_utils import ToastClient, fetch_employees
 from src.toast_sync.locations import get_configured_restaurants
 
 

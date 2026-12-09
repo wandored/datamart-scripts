@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from db_utils import fiscal_calendar, r365_importers
 
-module = importlib.import_module("src.r365-api-update")
+module = importlib.import_module("archive.src.r365-api-update")
 
 
 class ModifiedModesTests(unittest.TestCase):

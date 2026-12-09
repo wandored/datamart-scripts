@@ -15,9 +15,9 @@ import psycopg2
 import requests
 
 from db_utils.toast_utils import ToastClient
-from src.toast_sync import orders
+from archive.src.toast_sync import orders
 
-dispatcher = importlib.import_module("src.toast-api-update")
+dispatcher = importlib.import_module("archive.src.toast-api-update")
 BUSINESS_DATE = date(2026, 9, 30)
 RESTAURANT_ID = UUID(int=9000)
 
@@ -158,8 +158,8 @@ class OrdersSyncTests(unittest.TestCase):
         self.write.assert_not_called()
 
     def test_empty_response_does_not_open_database(self):
-        with patch("src.toast_sync.writing.DatabaseConnection") as db:
-            from src.toast_sync.writing import upsert_rows
+        with patch("archive.src.toast_sync.writing.DatabaseConnection") as db:
+            from archive.src.toast_sync.writing import upsert_rows
             self.assertEqual(upsert_rows([], "orders", orders.ORDER_COLUMNS), {"inserted": 0, "updated": 0})
             db.assert_not_called()
 

@@ -13,9 +13,8 @@ import requests
 
 from db_utils.r365_importers import get_employees, get_locations
 from db_utils.r365_utils import R365Client, R365ODataClient
-from db_utils.toast_utils import ToastClient
+from db_utils.toast_utils import ToastClient, fetch_employees
 from src.toast_employee_duplicates import EMPLOYEE_COLUMNS, employee_rows, write_csv
-from src.toast_sync.labor import fetch_employees
 from src.toast_sync.locations import get_configured_restaurants
 
 

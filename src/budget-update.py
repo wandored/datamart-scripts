@@ -93,10 +93,12 @@ def consolidate(folder_path, output_path, year, file_format):
         else:
             workbook = load_workbook(path, data_only=True, read_only=True)
             try:
-                location = workbook.active["B2"].value
+                sheet_name = workbook.active.title
+                location = workbook[sheet_name]["B2"].value
             finally:
                 workbook.close()
-            frame = pd.read_excel(path, engine="openpyxl", skiprows=2, dtype=str, keep_default_na=False)
+            frame = pd.read_excel(path, sheet_name=sheet_name, engine="openpyxl",
+                                  skiprows=2, dtype=str, keep_default_na=False)
             frame["name"] = location
             if "Account" not in frame:
                 raise ValidationError(f"{path.name}: missing Account column.")

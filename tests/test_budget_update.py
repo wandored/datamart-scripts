@@ -98,6 +98,25 @@ class BudgetValidationTests(unittest.TestCase):
             self.assertEqual(error.exception.rejected, 13)
             self.assertTrue((path / "out/2026budgets.csv").exists())
 
+    def test_excel_reads_location_and_budgets_from_same_active_sheet(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            workbook = Workbook()
+            first = workbook.active
+            first["B2"] = "Other Restaurant"
+            first.append(["Account", *budget.PERIODS])
+            first.append(["0099 - Other Sales", *(["99"] * 13)])
+            selected = workbook.create_sheet("Selected Budget")
+            selected["B2"] = "Restaurant"
+            selected.append(["Account", *budget.PERIODS])
+            selected.append(["0010 - Sales", *(["12.50"] * 13)])
+            workbook.active = 1
+            workbook.save(path / "budget.xlsx")
+            frame = budget.consolidate(path, path / "out", 2026, "xlsx")
+            self.assertEqual(set(frame.name), {"Restaurant"})
+            self.assertEqual(set(frame.gl_number), {"0010"})
+            self.assertEqual(set(frame.amount), {Decimal("12.50")})
+
 
 @unittest.skipUnless(os.environ.get("BUDGET_TEST_DSN"), "Set BUDGET_TEST_DSN to an empty disposable PostgreSQL database")
 class BudgetPostgresTests(unittest.TestCase):

@@ -21,7 +21,7 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `db_utils/toast_utils.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `db_utils/v2_config.py` | New; active | DataMart-V2 manual update support. |
 | `src/bonus_card_redemption.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/budget-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/budget-update.py` | Converted; V1 and V2 active | Explicit `--target v2` writes `core.budgets` using V2 configuration, validated restaurant/GL references, transactional staging/upsert and counts; default V1 remains active. CSV/Excel and fiscal-year selection retained. Opt-in `--budget-year` in the manual V2 runner; see `docs/budget-update.md`. |
 | `src/bulk-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/calendar-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/holiday_table_update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |

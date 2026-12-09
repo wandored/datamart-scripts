@@ -169,10 +169,11 @@ class V2RunnerTests(unittest.TestCase):
     def test_runner_uses_project_interpreter_and_forwards_dry_run(self):
         with patch.object(run_v2_updates.subprocess, 'run', return_value=Mock(returncode=0)) as run:
             self.assertEqual(run_v2_updates.main(['--dry-run']), 0)
-        run.assert_called_once_with(
-            [sys.executable, '-m', 'src.update_recipe_csvs', '--dry-run'],
-            cwd=run_v2_updates.PROJECT_ROOT,
-        )
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            [sys.executable, '-m', module, '--dry-run'] for module in run_v2_updates.MODULES
+        ])
+        self.assertTrue(all(call.kwargs['cwd'] == run_v2_updates.PROJECT_ROOT
+                            for call in run.call_args_list))
 
     def test_runner_stops_before_next_module_on_failure(self):
         with patch.object(run_v2_updates, 'MODULES', ('first', 'second')), \

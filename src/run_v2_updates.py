@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("src.update_recipe_csvs",)
+MODULES = ("src.update_recipe_csvs", "src.update_menu_csvs", "src.menu-mapping")
 
 
 def main(argv=None):

@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from src.r365_sync.values import (
+from archive.src.r365_sync.values import (
     required_uuid,
     sales_array,
     sales_numeric,

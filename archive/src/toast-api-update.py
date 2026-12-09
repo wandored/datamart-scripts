@@ -10,7 +10,7 @@ from datetime import date
 from db_utils.toast_utils import ToastClient
 from db_utils import fiscal_calendar
 from src.toast_sync.locations import get_configured_restaurants
-from src.toast_sync import configuration, dates, labor, orders, restaurants
+from archive.src.toast_sync import configuration, dates, labor, orders, restaurants
 
 logger = logging.getLogger(__name__)
 

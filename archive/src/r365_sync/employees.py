@@ -6,10 +6,10 @@ import pandas as pd
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.r365_importers import get_employees
-from src.r365_sync.dates import labor_date_range, labor_options
-from src.r365_sync.employee_map import r365_employee_map
-from src.r365_sync.locations import get_location_ids
-from src.r365_sync.values import (
+from archive.src.r365_sync.dates import labor_date_range, labor_options
+from archive.src.r365_sync.employee_map import r365_employee_map
+from archive.src.r365_sync.locations import get_location_ids
+from archive.src.r365_sync.values import (
     convert_uuid,
     reference_ids,
     required_boolean,

@@ -6,7 +6,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 import test_r365_invoice_sync as invoice_tests
-from src.r365_sync import vendor_items
+from archive.src.r365_sync import vendor_items
 
 
 def item():

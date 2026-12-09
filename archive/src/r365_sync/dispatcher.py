@@ -8,7 +8,7 @@ import argparse
 import logging
 
 from db_utils.r365_utils import R365Client
-from src.r365_sync import (
+from archive.src.r365_sync import (
     daily_sales, dates, employees, gl_accounts, inventory_counts, invoices,
     item_categories, jobs, locations, purchase_items, transactions,
     units_of_measure, users, vendor_invoices, vendor_items, vendors,

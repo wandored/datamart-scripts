@@ -9,13 +9,13 @@ import requests
 from psycopg2 import Error as DatabaseError
 from psycopg2.extras import Json
 
-from src.toast_sync.values import (
+from archive.src.toast_sync.values import (
     source_numeric,
     source_timestamp,
     source_uuid,
     source_value,
 )
-from src.toast_sync.writing import upsert_rows
+from archive.src.toast_sync.writing import upsert_rows
 
 logger = logging.getLogger(__name__)
 ENDPOINTS = {

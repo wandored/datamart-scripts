@@ -8,11 +8,11 @@ from zoneinfo import ZoneInfo
 import requests
 
 from db_utils.dbconnect import DatabaseConnection
-from src.toast_sync.dates import business_date_options
-from src.toast_sync.values import (
+from archive.src.toast_sync.dates import business_date_options
+from archive.src.toast_sync.values import (
     source_array, source_numeric, source_timestamp, source_uuid, source_value,
 )
-from src.toast_sync.writing import upsert_rows
+from archive.src.toast_sync.writing import upsert_rows
 
 logger = logging.getLogger(__name__)
 ENDPOINTS = {

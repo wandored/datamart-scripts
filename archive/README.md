@@ -1,11 +1,24 @@
-# Archived scripts
+# Archived legacy schema writers
 
-Move scripts here only after the user explicitly requests their archival.
-Copying a script to DataMart-V2 or finding an equivalent in datamart-ingestion
-does not authorize moving or deleting the original.
+On 2026-12-08 the user authorized archival of all test ingestion writers to the
+legacy DataMart `toast` and `r365` schemas, now superseded by datamart-ingestion.
+The exact 36 Python files are recorded in
+[the migration tracker](../docs/script-migration-tracker.md).
 
-Preserve the original relative path below this directory, remove an archived
-script from active runners only as part of the authorized archival, and record
-the decision and replacement in `docs/script-migration-tracker.md`.
+Original relative paths are preserved under this directory. This includes
+`src/r365-api-update.py`, `src/toast-api-update.py`, the dedicated R365 sync
+modules, and the dedicated Toast sync modules. Internal imports and retained
+regression tests now use the `archive.src` namespace. These are historical
+implementations, excluded from active update runners; do not use them for
+ongoing ingestion. No database objects or data were changed by archival.
 
-No scripts have been archived as part of the initial migration inventory.
+Active dependencies retained outside the archive:
+
+- `src/r365_sync/writing.py`: generic upsert helper used by V2 recipe/menu imports.
+- `src/toast_sync/locations.py`: read-only restaurant scope used by reports.
+- `db_utils/toast_utils.py`: API client and read-only employee fetch used by reports.
+
+Legacy public-schema writers and the `src.run_all_updates` runner remain active.
+Explicit DataMart-V2 writers, core/reporting writers, read-only reports, shared
+API clients, CSV validators, and SQL definitions remain outside this archive.
+Future archival requires explicit user authorization by name or category.

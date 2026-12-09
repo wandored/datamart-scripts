@@ -1,5 +1,10 @@
 # Toast configuration sync
 
+> Archived on 2026-12-08: legacy `toast`/`r365` ingestion writers are now
+> under `archive/src/` and replaced by datamart-ingestion. Commands and
+> schema instructions below are historical reference, not active run instructions.
+> V2 manual CSV imports remain in `src.run_v2_updates`.
+
 `--sync configuration` retrieves all 24 Configuration v2 endpoints and upserts
 one table per endpoint in the `toast` schema. It uses the existing Toast client,
 all non-null `core.restaurants.toast_guid` locations, and the shared database writer.

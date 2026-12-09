@@ -9,10 +9,11 @@ from uuid import UUID
 from psycopg2 import sql
 
 from db_utils.r365_utils import R365Client
-from src.r365_sync import invoice_details, invoices, writing
+from archive.src.r365_sync import invoice_details, invoices
+from src.r365_sync import writing
 
 
-module = importlib.import_module("src.r365-api-update")
+module = importlib.import_module("archive.src.r365-api-update")
 
 
 def render_sql(node, context=None):

@@ -6,8 +6,8 @@ import pandas as pd
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.r365_importers import get_invoices
-from src.r365_sync.invoice_details import r365_invoice_details
-from src.r365_sync.values import convert_uuid
+from archive.src.r365_sync.invoice_details import r365_invoice_details
+from archive.src.r365_sync.values import convert_uuid
 from src.r365_sync.writing import write_to_db
 
 

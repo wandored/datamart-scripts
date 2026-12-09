@@ -3,12 +3,22 @@ import json
 import logging
 import os
 import time
+from decimal import Decimal
 
 import pandas as pd
 import requests
 
 from db_utils.config import Config
 from db_utils.dbconnect import DatabaseConnection
+
+
+def fetch_employees(client, restaurant_id):
+    """Read Labor employees for reports without importing legacy ingestion writers."""
+    response = client.request("/labor/v1/employees", restaurant_id, params=None)
+    payload = response.json(parse_float=Decimal)
+    if not isinstance(payload, list):
+        raise ValueError("Expected a Labor response array")
+    return payload
 
 
 class ToastClient:

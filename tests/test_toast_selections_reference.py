@@ -17,7 +17,7 @@ from uuid import UUID
 
 import requests
 
-from src.toast_sync import orders, selections
+from archive.src.toast_sync import orders, selections
 from test_toast_orders_nested_sync import complete_order
 from test_toast_orders_sync import BUSINESS_DATE, RESTAURANT_ID, table_counts
 

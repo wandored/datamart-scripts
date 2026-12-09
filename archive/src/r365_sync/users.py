@@ -3,7 +3,7 @@
 import pandas as pd
 
 from db_utils.r365_importers import get_users
-from src.r365_sync.values import (
+from archive.src.r365_sync.values import (
     convert_uuid,
     reference_ids,
     required_boolean,

@@ -6,7 +6,7 @@ from uuid import UUID
 
 import requests
 
-from src.toast_sync.writing import upsert_rows
+from archive.src.toast_sync.writing import upsert_rows
 
 logger = logging.getLogger(__name__)
 

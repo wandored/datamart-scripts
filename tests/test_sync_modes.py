@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, Mock, patch
 from db_utils import fiscal_calendar
 
 
-toast = importlib.import_module("src.toast-api-update")
-r365 = importlib.import_module("src.r365-api-update")
+toast = importlib.import_module("archive.src.toast-api-update")
+r365 = importlib.import_module("archive.src.r365-api-update")
 BOUNDS = (date(2026, 9, 30), date(2026, 10, 6))
 RANGES = [BOUNDS, (date(2026, 11, 4), date(2026, 11, 10))]
 

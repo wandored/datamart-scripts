@@ -1,5 +1,10 @@
 # R365 dated labor imports
 
+> Archived on 2026-12-08: legacy `toast`/`r365` ingestion writers are now
+> under `archive/src/` and replaced by datamart-ingestion. Commands and
+> schema instructions below are historical reference, not active run instructions.
+> V2 manual CSV imports remain in `src.run_v2_updates`.
+
 Apply [r365_labor.sql](../db_utils/schema/r365_labor.sql) once before running the
 new endpoints. PostgreSQL 15+ is required for null-safe payroll uniqueness.
 For an existing installation, apply

@@ -31,22 +31,28 @@ python -m src.<script_name>
 
 ### Manual DataMart-V2 updates
 
-After downloading the weekly R365 exports to `downloads/RecipeItems.csv` and
-`downloads/ingredients.csv`, run all converted manual updates with:
+After downloading the weekly R365 exports to `downloads/RecipeItems.csv`,
+`downloads/ingredients.csv`, `downloads/MenuItems.csv`, and `downloads/PosItems.csv`,
+run all converted manual updates with:
 
 ```sh
 .venv/bin/python -m src.run_v2_updates
 ```
 
-Validate both CSVs without opening the configuration file or a database connection:
+Validate the CSVs and preview mapping without database writes:
 
 ```sh
 .venv/bin/python -m src.run_v2_updates --dry-run
 ```
 
-The current runner calls `src.update_recipe_csvs`. Run that module directly to
-override input files with `--recipe-items-csv PATH` and `--ingredients-csv PATH`.
-Default downloads resolve relative to this repository. Both exports must use the
+The runner calls `src.update_recipe_csvs`, `src.update_menu_csvs`, then
+`src.menu-mapping`. Each step commits separately; failure stops subsequent steps.
+CSV dry runs need no database access; the mapping dry run reads DataMart-V2 in a
+read-only transaction and writes a local review CSV. To validate only menu/POS
+exports offline, run `.venv/bin/python -m src.update_menu_csvs --dry-run`.
+Run the import modules directly to override input files with `--recipe-items-csv
+PATH`, `--ingredients-csv PATH`, `--menu-items-csv PATH`, or `--pos-items-csv PATH`.
+Default downloads resolve relative to this repository. All exports must use the
 full R365 export headers defined in `db_utils/r365_csv_importers.py`.
 
 New scripts use `/etc/datamart-scripts/datamart_config.json`; the
@@ -64,10 +70,19 @@ keys fail the entire import. Counts report total upserted rows, without splittin
 inserts from updates. The legacy ingredient script's costing, substitutions, and
 report generation remain separate work to review.
 
-Tables and their conflict constraints must already exist. The reference definition
-is [r365_recipes.sql](db_utils/schema/r365_recipes.sql); this command does not
-create or alter tables. No live database update or schema change is part of the
-script conversion. Legacy commands, including `src.run_all_updates`, remain active.
+The menu/POS importer validates both exports first, preserves source fields and
+upserts both `r365.menu_items` and `r365.pos_items` by UUID `id` in one transaction.
+Absent rows remain stored. The mapping step then reads V2 Toast, restaurant, menu
+and POS tables and inserts only new unique matches into `core.menu_item_mapping`.
+Existing mappings are preserved. See [mapping rules](docs/menu-item-mapping.md).
+
+Tables and their conflict constraints must already exist. Reference definitions are
+[r365_recipes.sql](db_utils/schema/r365_recipes.sql),
+[r365_pos_menu_items.sql](db_utils/schema/r365_pos_menu_items.sql), and
+[core_menu_item_mapping.sql](db_utils/schema/core_menu_item_mapping.sql).
+The commands do not create or alter tables. V2 must already contain
+`toast.menu_items` and `core.restaurants` with the restaurant links and concepts.
+Legacy commands, including `src.run_all_updates`, remain active.
 
 See the [script migration tracker](docs/script-migration-tracker.md) for review,
 copying, and archive status. Scripts move to [archive/](archive/README.md) only
@@ -120,7 +135,17 @@ For a standalone Toast employee inventory, duplicate-email/status review, and
 R365 archived POS ID correction list,
 see [Toast employee duplicate review](docs/toast-employee-duplicates.md).
 
-### R365 sync modes
+### Archived legacy schema ingestion
+
+The legacy DataMart `toast` and `r365` test writers were archived on 2026-12-08
+and superseded by datamart-ingestion. Their commands no longer exist under
+`src`; the ingestion sections below are historical reference. See the
+[archive](archive/README.md) for retained code and the
+[migration tracker](docs/script-migration-tracker.md) for exact paths.
+Public-schema writers and `src.run_all_updates` remain active, as do V2 manual
+updates. Archival did not change database tables or data.
+
+### R365 sync modes (archived)
 
 ```sh
 .venv/bin/python -m src.r365-api-update --daily
@@ -172,7 +197,7 @@ bulk; it is excluded from the default. Reference tables are rejected in bulk.
 `--tables all` selects the defaults for the chosen mode. Existing reference data
 is retained; bulk does not populate missing reference tables on a fresh database.
 
-### R365 POS and menu CSV imports
+### Legacy R365 POS and menu CSV imports (archived)
 
 Apply `db_utils/schema/r365_pos_menu_items.sql` once to create `r365.pos_items`
 and `r365.menu_items` before the first import. Download fresh exports to
@@ -278,7 +303,7 @@ Legacy `daily`, `weekly`, and `bulk` commands remain accepted. A standalone
 `--year ... --period ...` selection implies bulk. Numeric `--week N` remains
 accepted for older fiscal commands; prefer `-w N` or `--fiscal-week N`.
 
-### Toast sync modes
+### Toast sync modes (archived)
 
 Toast accepts `--daily`, `--weekly`, or `--period`, updating all enabled endpoints
 by default. `--daily` selects yesterday (or an explicit `YYYY-MM-DD`); `--weekly`
@@ -491,7 +516,7 @@ never point it at an existing database.
 
 
 ## Maintenance
-- Legacy scripts are in /.archive/
+- Archived legacy schema writers are in [archive/](archive/README.md).
 - Views are version-controlled in /db_utils/views/ and can be edited safely
 - Add new SQL views by placing a .sql file in /db_utils/views/ — they’ll be recreated automatically
 
@@ -511,33 +536,24 @@ GROUP BY category;
 python -m src.recipe-ingredient-update
 ```
 ### Adding a New Update Script
-Create a new .py file in src/, for example:
-```python
-# src/my_new_update_script.py
-```
-2. Follow this pattern:
+
+Always ask the user which database a new script should write to before creating
+it. DataMart-V2 is the intended default; confirm the target first. For V2 use
+`/etc/datamart-scripts/datamart_config.json` explicitly:
+
 ```python
 from db_utils.dbconnect import DatabaseConnection
-from db_utils.recreate_views import recreate_all_views
+from db_utils.v2_config import load_database_parameters
 
-def vendor_update(cur, conn, engine):
-    # Your ETL or update logic here
+parameters = load_database_parameters()
+with DatabaseConnection(connection_parameters=parameters) as db:
+    # Use qualified tables and explicit transaction-safe updates.
     pass
-
-if __name__ == "__main__":
-    with DatabaseConnection() as db:
-        vendor_update(db.cur, db.conn, db.engine)
-        recreate_all_views(db.conn)
 ```
-3. Run it from the command line:
-```python
-python -m src.my_new_update_script
-```
-This ensures:
-- consistent database connections
-- automatic view recreation
-- and a modular, maintainable workflow
 
-The optional [R365 resource dispatcher](docs/r365-api-update.md) and table modules
-are available through `.venv/bin/python -m src.r365_sync.dispatcher`.
-The primary commands above retain their existing behavior.
+Register converted manual updates in `src.run_v2_updates`; CSV downloads and
+weekly execution remain manual. Legacy public-schema writers stay active until
+the user authorizes retirement of the legacy database.
+
+The legacy R365 dispatcher and table sync modules are archived under
+`archive/src/r365_sync/`; datamart-ingestion owns ongoing source ingestion.

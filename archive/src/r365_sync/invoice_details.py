@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pandas as pd
 
-from src.r365_sync.values import convert_uuid
+from archive.src.r365_sync.values import convert_uuid
 
 
 def r365_invoice_details(invoices):

@@ -3,7 +3,7 @@
 import pandas as pd
 
 from db_utils.r365_importers import get_inventory_counts
-from src.r365_sync.values import convert_uuid
+from archive.src.r365_sync.values import convert_uuid
 from src.r365_sync.writing import write_to_db
 
 

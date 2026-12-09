@@ -2,9 +2,9 @@
 
 All existing scripts and supporting Python modules start with **Needs review** unless a conversion is documented below. No prior move to datamart-ingestion has been assumed complete. Tests and SQL definitions are outside this script inventory.
 
-**Needs review** means destination, callers, dependencies, and any equivalent in datamart-ingestion must be checked. **Copied; active** means a new implementation exists while the original remains active. **Archived** requires an explicit user request naming the script; record that decision here before moving it into `archive/`.
+**Needs review** means destination, callers, dependencies, and any equivalent in datamart-ingestion must be checked. **Copied; active** means a new implementation exists while the original remains active. **Archived** requires an explicit user request naming the script or defining its category; record that decision here before moving it into `archive/`.
 
-All future scripts target `DataMart-V2` using `/etc/datamart-scripts/datamart_config.json` unless explicitly instructed otherwise. Run converted manual updates with `.venv/bin/python -m src.run_v2_updates` after downloading the CSVs. No automated schedule is configured.
+Before creating any new database-writing script, always ask which database it should target. The intended default is `DataMart-V2` using `/etc/datamart-scripts/datamart_config.json`; always confirm the target with the user before creating the script. Run converted manual updates with `.venv/bin/python -m src.run_v2_updates` after downloading the CSVs. No automated schedule is configured.
 
 The recipe conversions preserve raw R365 export fields and upsert both tables together. They do not copy the legacy ingredient costing/reporting transformations or remove missing rows. The user confirmed a successful live DataMart-V2 update on 2026-12-07.
 
@@ -28,7 +28,8 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/item-conversion-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering-online.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/menu-item-map.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/menu-item-map.py` | Copied; active | `src.menu-mapping` reuses matching/source-read/insert-only functions with an explicit V2 connection; legacy command remains active. |
+| `src/menu-mapping.py` | New; active | V2 mapping after menu/POS imports in `src.run_v2_updates`; default inserts, `--dry-run` previews using read-only V2 access. |
 | `src/menu-item-mapping.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-item-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/odata-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -36,35 +37,35 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/profit_loss_comparison.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/purchase-item-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/r365-api-request.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365-api-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/r365-api-update.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365-api-update.py`; ingestion now belongs to datamart-ingestion. |
 | `src/r365_sync/__init__.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/daily_sales.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/dates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/dispatcher.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/employee_map.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/employees.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/gl_accounts.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/inventory_counts.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/invoice_details.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/invoices.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/item_categories.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/jobs.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/locations.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/purchase_items.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/sales_account.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/sales_details.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/sales_payments.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/sales_ticket_taxes.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/sales_tickets.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/transactions.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/units_of_measure.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/users.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/values.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/vendor_invoice_details.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/vendor_invoices.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/vendor_items.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/vendors.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/r365_sync/writing.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/r365_sync/daily_sales.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/daily_sales.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/dates.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/dates.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/dispatcher.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/dispatcher.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/employee_map.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/employee_map.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/employees.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/employees.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/gl_accounts.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/gl_accounts.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/inventory_counts.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/inventory_counts.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/invoice_details.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/invoice_details.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/invoices.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/invoices.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/item_categories.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/item_categories.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/jobs.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/jobs.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/locations.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/locations.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/purchase_items.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/purchase_items.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/sales_account.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/sales_account.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/sales_details.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/sales_details.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/sales_payments.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/sales_payments.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/sales_ticket_taxes.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/sales_ticket_taxes.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/sales_tickets.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/sales_tickets.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/transactions.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/transactions.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/units_of_measure.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/units_of_measure.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/users.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/users.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/values.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/values.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/vendor_invoice_details.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/vendor_invoice_details.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/vendor_invoices.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/vendor_invoices.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/vendor_items.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/vendor_items.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/vendors.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/r365_sync/vendors.py`; ingestion now belongs to datamart-ingestion. |
+| `src/r365_sync/writing.py` | Reviewed; active shared utility | Generic upsert helper retained for V2 recipe/menu imports and archived regression tests; target comes from the caller. |
 | `src/receiving-by-purchased-item.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/recipe-ingredient-update.py` | Copied (source import); active | `src.update_recipe_csvs` → `r365.ingredients`; legacy costing/reporting transformations still need review. |
 | `src/recipe-ingredients-flat.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -75,7 +76,7 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/suggested_gratuity.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/suggested_gratuity_toast.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast-analytics.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast-api-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/toast-api-update.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast-api-update.py`; ingestion now belongs to datamart-ingestion. |
 | `src/toast-kitchen.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast-menu-items.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_check_item_details.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -84,18 +85,19 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/toast_product_mix.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_r365_employee_review.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_sync/__init__.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/configuration.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/dates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/labor.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/locations.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/orders.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/restaurants.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/selections.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/values.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_sync/writing.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/toast_sync/configuration.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/configuration.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/dates.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/dates.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/labor.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/labor.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/locations.py` | Reviewed; active | Read-only core.restaurants lookup retained for employee reports; does not write to toast. |
+| `src/toast_sync/orders.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/orders.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/restaurants.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/restaurants.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/selections.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/selections.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/values.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/values.py`; ingestion now belongs to datamart-ingestion. |
+| `src/toast_sync/writing.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/writing.py`; ingestion now belongs to datamart-ingestion. |
 | `src/uofm-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/update_recipe_csvs.py` | New; active | DataMart-V2 manual update support. |
+| `src/update_menu_csvs.py` | New; active | Validates MenuItems.csv and PosItems.csv before upserting both V2 source tables in one transaction; registered before mapping in the manual runner. |
 | `src/upload_csv_to_db.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/weekly-item-base-cost.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 
-No scripts are approved for archival. Add future scripts to this inventory and update status only from reviewed evidence or explicit archive instructions.
+Legacy `toast`/`r365` schema test writers and their dedicated support modules were archived at the user’s request on 2026-12-08. Public-schema writers, core/reporting writers, read-only reports, and explicit DataMart-V2 writers remain active. No database objects or data were changed.

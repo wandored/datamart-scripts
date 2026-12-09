@@ -6,7 +6,7 @@ from uuid import UUID
 import test_r365_invoice_sync as invoice_tests
 from db_utils.r365_importers import get_employees, get_jobs
 from db_utils.r365_utils import R365Client
-from src.r365_sync import dates, employee_map, employees, jobs, users
+from archive.src.r365_sync import dates, employee_map, employees, jobs, users
 
 
 def employee(pos_id=2):

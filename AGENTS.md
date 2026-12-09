@@ -5,14 +5,21 @@ This repository is going to be deprecated and replaced with multiple new reposit
 
 ## Database migration policy
 
-* Unless the user specifically requests otherwise, all new scripts write to
-  `DataMart-V2` using `/etc/datamart-scripts/datamart_config.json`.
-* Use `db_utils.v2_config.load_database_parameters` and pass the result explicitly
+* Before creating any new database-writing script, always ask the user which
+  database it should write to. The intended default is `DataMart-V2` using
+  `/etc/datamart-scripts/datamart_config.json`. Always confirm the target
+  with the user before creating the script.
+* For DataMart-V2, use `db_utils.v2_config.load_database_parameters` and pass the result explicitly
   to `DatabaseConnection(connection_parameters=...)`. Never fall back to legacy credentials.
-* Existing scripts remain active with their current configuration until reviewed.
+* Legacy writers to `toast` and `r365` were test ingestion code, superseded by
+  datamart-ingestion, and are authorized for archival. Keep legacy `public`
+  schema writers active until the user authorizes retiring the legacy database.
+  Explicit DataMart-V2 writers remain active, including V2 `r365` imports.
 * Track script reviews and conversions in `docs/script-migration-tracker.md`.
   A copied script remains active; copying does not authorize archiving.
-* Move scripts into `archive/` only when the user explicitly names them for archival.
+* Move scripts into `archive/` only when the user explicitly authorizes their
+  archival, either by name or by a clearly defined category such as the legacy
+  `toast`/`r365` test writers. Preserve shared helpers required by active scripts.
 * Register future converted manual updates in `src/run_v2_updates.py`.
   CSV downloads and the weekly update command remain manual; do not schedule them.
 
@@ -163,4 +170,3 @@ Before considering a code change complete:
 4. Review `git diff`.
 5. Confirm that unrelated code was not modified.
 6. Summarize what changed and note anything that could not be verified.
-

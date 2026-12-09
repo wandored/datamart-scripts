@@ -14,9 +14,9 @@ from uuid import UUID
 import psycopg2
 import requests
 
-from src.toast_sync import labor
+from archive.src.toast_sync import labor
 
-dispatcher = importlib.import_module("src.toast-api-update")
+dispatcher = importlib.import_module("archive.src.toast-api-update")
 DAY = date(2026, 10, 1)
 RESTAURANT = UUID(int=40000)
 STAMP = datetime(2026, 10, 2, tzinfo=timezone.utc)

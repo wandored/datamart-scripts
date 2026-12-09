@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from src.r365_sync.values import convert_uuid, require_vendor_invoice_fields
+from archive.src.r365_sync.values import convert_uuid, require_vendor_invoice_fields
 
 
 def r365_vendor_invoice_details(invoices):

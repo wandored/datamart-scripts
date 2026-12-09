@@ -1,5 +1,10 @@
 # Toast orders
 
+> Archived on 2026-12-08: legacy `toast`/`r365` ingestion writers are now
+> under `archive/src/` and replaced by datamart-ingestion. Commands and
+> schema instructions below are historical reference, not active run instructions.
+> V2 manual CSV imports remain in `src.run_v2_updates`.
+
 Apply `db_utils/schema/toast_orders.sql` explicitly to the intended database.
 The [complete table definitions](../db_utils/schema/toast_orders.sql) create all
 six Orders tables if absent and add `orders.last_synced_at` to the previous

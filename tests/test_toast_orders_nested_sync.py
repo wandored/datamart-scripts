@@ -13,7 +13,7 @@ import psycopg2
 import requests
 
 from db_utils.toast_utils import ToastClient
-from src.toast_sync import orders, selections
+from archive.src.toast_sync import orders, selections
 from test_toast_orders_sync import order, BUSINESS_DATE, RESTAURANT_ID
 
 SYNCED_AT = datetime(2026, 10, 2, tzinfo=timezone.utc)

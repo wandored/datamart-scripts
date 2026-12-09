@@ -8,17 +8,17 @@ from psycopg2 import sql
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.r365_importers import get_daily_sales_pages
-from src.r365_sync.dates import daily_sales_date_range
-from src.r365_sync.sales_account import r365_sales_accounts
-from src.r365_sync.sales_details import (
+from archive.src.r365_sync.dates import daily_sales_date_range
+from archive.src.r365_sync.sales_account import r365_sales_accounts
+from archive.src.r365_sync.sales_details import (
     SALES_DETAIL_GROUP_COLUMNS,
     r365_sales_detail_rows,
     r365_sales_details,
 )
-from src.r365_sync.sales_payments import r365_sales_payments
-from src.r365_sync.sales_ticket_taxes import r365_sales_ticket_taxes
-from src.r365_sync.sales_tickets import r365_sales_tickets
-from src.r365_sync.values import (
+from archive.src.r365_sync.sales_payments import r365_sales_payments
+from archive.src.r365_sync.sales_ticket_taxes import r365_sales_ticket_taxes
+from archive.src.r365_sync.sales_tickets import r365_sales_tickets
+from archive.src.r365_sync.values import (
     required_uuid,
     sales_array,
     sales_numeric,

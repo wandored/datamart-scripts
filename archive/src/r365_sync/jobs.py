@@ -3,8 +3,8 @@
 import pandas as pd
 
 from db_utils.r365_importers import get_jobs
-from src.r365_sync.dates import labor_date_range, labor_options
-from src.r365_sync.values import (
+from archive.src.r365_sync.dates import labor_date_range, labor_options
+from archive.src.r365_sync.values import (
     convert_uuid,
     required_boolean,
     required_uuid,

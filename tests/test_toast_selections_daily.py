@@ -13,7 +13,7 @@ import requests
 from test_toast_orders_nested_sync import complete_order
 from test_toast_orders_sync import BUSINESS_DATE, RESTAURANT_ID, order, table_counts
 
-from src.toast_sync import orders, selections
+from archive.src.toast_sync import orders, selections
 
 STAMP = datetime(2026, 10, 1, tzinfo=timezone.utc)
 PARTITION = (BUSINESS_DATE, RESTAURANT_ID)

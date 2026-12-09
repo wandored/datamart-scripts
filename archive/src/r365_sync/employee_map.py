@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from src.r365_sync.values import convert_uuid, required_uuid, unique_r365_records
+from archive.src.r365_sync.values import convert_uuid, required_uuid, unique_r365_records
 
 
 def r365_employee_map(employees):

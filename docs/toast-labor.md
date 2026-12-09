@@ -1,5 +1,10 @@
 # Toast Labor source synchronization
 
+> Archived on 2026-12-08: legacy `toast`/`r365` ingestion writers are now
+> under `archive/src/` and replaced by datamart-ingestion. Commands and
+> schema instructions below are historical reference, not active run instructions.
+> V2 manual CSV imports remain in `src.run_v2_updates`.
+
 `src/toast_sync/labor.py` is the Labor domain module registered as `--sync labor`.
 It uses the existing `ToastClient.request`, `DatabaseConnection`, and bulk writer.
 No new authentication system, dependencies, reporting classifications, or KPIs.

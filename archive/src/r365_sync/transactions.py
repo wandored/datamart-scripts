@@ -5,8 +5,8 @@ from datetime import datetime, timedelta
 import pandas as pd
 
 from db_utils.r365_importers import get_transactions
-from src.r365_sync.locations import get_location_ids
-from src.r365_sync.values import convert_uuid
+from archive.src.r365_sync.locations import get_location_ids
+from archive.src.r365_sync.values import convert_uuid
 from src.r365_sync.writing import write_to_db
 
 

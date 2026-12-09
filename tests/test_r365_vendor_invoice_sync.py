@@ -8,7 +8,7 @@ from uuid import UUID
 import pandas as pd
 
 import test_r365_invoice_sync as invoice_tests
-from src.r365_sync import vendor_invoice_details, vendor_invoices
+from archive.src.r365_sync import vendor_invoice_details, vendor_invoices
 
 
 def invoice(number=1):

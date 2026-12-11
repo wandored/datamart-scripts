@@ -28,9 +28,9 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/item-conversion-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering-online.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/menu-item-map.py` | Copied; active | `src.menu-mapping` reuses matching/source-read/insert-only functions with an explicit V2 connection; legacy command remains active. |
-| `src/menu-mapping.py` | New; active | V2 mapping after menu/POS imports in `src.run_v2_updates`; default inserts, `--dry-run` previews using read-only V2 access. |
-| `src/menu-item-mapping.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/menu-item-map.py` | Reviewed; active | Consolidated recipe/category setup review on 2026-12-10 using imported menu fields and concept-aware Toast matches; specialty/modifier exclusions retained. Existing legacy target and insert-only mapping behavior preserved. |
+| `src/menu-mapping.py` | Reviewed; active | V2 mapping after menu/POS imports in `src.run_v2_updates`; default inserts, `--dry-run` previews using read-only V2 access. Reuses the consolidated recipe/category setup report. |
+| `src/menu-item-mapping.py` | Archived | User authorized consolidation and archival on 2026-12-10. Preserved at `archive/src/menu-item-mapping.py`; setup review now runs with `src.menu-item-map` (legacy) or `src.menu-mapping` (V2), using imported tables instead of daily API scans. |
 | `src/menu-item-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/odata-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/profit_and_loss_store_report.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |

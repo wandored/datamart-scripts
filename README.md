@@ -508,7 +508,7 @@ never point it at an existing database.
 | **item-conversion-update.py**      | Normalizes and uploads `PurchaseItems.csv` data to the `item_conversion` table.                                       |
 | **menu-engineering-online.py**     | Imports sales mix data and exports menu engineering results for online view.                                          |
 | **menu-engineering.py**            | Performs menu engineering analysis on R365/Toast data and outputs an Excel report.                                    |
-| **menu-item-mapping.py**           | Checks for unmapped menu items in R365 vs Toast POS.                                                                  |
+| **menu-item-map.py**               | Maps Toast/R365 IDs and exports matching R365 items missing recipes or categories; V2 uses **menu-mapping.py**.       |
 | **odata-table-update.py**          | Updates static/small tables that rarely change.                                                                       |
 | **receiving-by-purchased-item.py** | Tracks purchases and vendor totals for selected items.                                                                |
 | **recipe-ingredient-update.py**    | Processes recipe ingredient data and updates PostgreSQL with cost and recipe relationships.                           |

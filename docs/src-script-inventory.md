@@ -25,8 +25,8 @@ configuration; the mapping command inserts new mappings by default and supports
 
 | Script | Description |
 |---|---|
-| `menu-item-map.py` | Creates restaurant- and concept-aware links between Toast items, R365 menu items, and R365 POS IDs; previews matches before optional writes. |
-| `menu-item-mapping.py` | Older discovery tool that compares Toast names with R365 sales items and prints candidates missing from the existing menu table. |
+| `menu-item-map.py` | Creates restaurant- and concept-aware Toast/R365 ID mappings; previews before optional writes and exports matching R365 items missing recipe/category setup. Shared by the V2 `menu-mapping.py` command. |
+| `archive/src/menu-item-mapping.py` | Archived on 2026-12-10 after consolidation into the mapping commands; historical API-based discovery implementation. |
 | `menu-item-table-update.py` | Imports `MenuItems_R365.csv` into the older menu-items table, adding concept, categories, and sales-account information. |
 | `toast-menu-items.py` | Traverses Toast menus and groups to populate the older `toast_menu_items` table with UUIDs, concepts, and sales categories. |
 | `recipe-table-update.py` | Imports recipe IDs, names, reporting units, and yields from `RecipeItems.csv`. |

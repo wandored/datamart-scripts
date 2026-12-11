@@ -17,11 +17,92 @@ REPORT_COLUMNS = (
     'candidate_menu_ids', 'candidate_pos_ids',
     'existing_menu_id', 'existing_pos_id',
 )
+ITEM_REVIEW_COLUMNS = (
+    'restaurant_id', 'toast_restaurant_id', 'toast_menu_item_id', 'toast_name',
+    'concept', 'r365_menu_item_id', 'r365_name', 'recipe_id', 'is_recipe_assigned',
+    'category_1', 'category_2', 'category_3', 'missing_fields',
+)
+SPECIALTY_PATH = Path(__file__).resolve().parents[1] / 'specialty.txt'
+EXCLUDED_PREFIXES = ('No ', 'Seat ', '& ', 'Splash ')
+EXCLUDED_SUFFIXES = (
+    ' Allergy', 'for Salad', 'for Steak', 'for Sand', 'for Taco',
+    ' Catering', 'for Cali-Club', 'for Edge',
+)
 
 
 def normalize_name(value):
     """Normalize only case and whitespace; preserve punctuation and concept."""
     return ' '.join((value or '').split()).casefold()
+
+
+def build_item_review(toast_items, menu_items, specialty_names):
+    """Find concept-matched R365 items needing recipe/category setup.
+
+    This review is independent of existing ID mappings and POS matches. Keep
+    restaurant and Toast identities, and all R365 candidates for manual review.
+    """
+    menus = defaultdict(list)
+    for row in menu_items:
+        if normalize_name(row['name']):
+            menus[normalize_name(row['name'])].append(row)
+    excluded = {normalize_name(name) for name in specialty_names}
+    report = []
+    seen = set()
+    for toast in toast_items:
+        name = (toast['toast_name'] or '').strip()
+        concept = (toast['concept'] or '').strip()
+        if (toast['restaurant_id'] is None or toast['r365_guid'] is None
+                or not name or not concept or normalize_name(name) in excluded
+                or name.startswith(EXCLUDED_PREFIXES) or name.endswith(EXCLUDED_SUFFIXES)):
+            continue
+        for menu in menus[normalize_name(f'{concept} - {name}')]:
+            missing = [field for field in ('recipe_id', 'category_1', 'category_2', 'category_3')
+                       if menu.get(field) is None or not str(menu[field]).strip()]
+            key = (toast['restaurant_id'], toast['toast_menu_item_id'], menu['id'])
+            if not missing or key in seen:
+                continue
+            seen.add(key)
+            row = {field: toast[field] for field in (
+                'restaurant_id', 'toast_restaurant_id', 'toast_menu_item_id', 'toast_name', 'concept',
+            )}
+            row.update({field: menu.get(field) for field in (
+                'recipe_id', 'is_recipe_assigned', 'category_1', 'category_2', 'category_3',
+            )})
+            row.update(r365_menu_item_id=menu['id'], r365_name=menu['name'],
+                       missing_fields='|'.join(missing))
+            report.append(row)
+    return sorted(report, key=lambda row: (
+        normalize_name(row['concept']), normalize_name(row['toast_name']),
+        str(row['restaurant_id']), str(row['toast_menu_item_id']), str(row['r365_menu_item_id']),
+    ))
+
+
+def write_review_reports(report_path, items_report_path, report, toast_items, menus):
+    """Export both reviews before any inserts; a file error prevents writes."""
+    report_path, items_report_path = Path(report_path), Path(items_report_path)
+    if report_path.resolve() == items_report_path.resolve():
+        raise ValueError('--report and --items-report must use different paths')
+    specialty_names = SPECIALTY_PATH.read_text(encoding='utf-8').splitlines()
+    items = build_item_review(toast_items, menus, specialty_names)
+    for path, columns, rows in (
+        (report_path, REPORT_COLUMNS, report),
+        (items_report_path, ITEM_REVIEW_COLUMNS, items),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('w', encoding='utf-8', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+    return items
+
+
+def print_missing_category_2(items):
+    """Print each concept-prefixed R365 name once for manual categorization."""
+    names = sorted({row['r365_name'] for row in items
+                    if not normalize_name(row['category_2'])}, key=normalize_name)
+    print(f'R365 items missing category_2 ({len(names):,}):')
+    for name in names:
+        print(f'  {name}')
 
 
 def build_mapping(toast_items, menu_items, pos_items, existing):
@@ -96,7 +177,10 @@ def read_sources(db):
         ORDER BY item.restaurant_id, item.id, restaurant.id
     ''')
     toast_items = db.fetchall()
-    db.execute('SELECT id, name FROM r365.menu_items ORDER BY id')
+    db.execute('''
+        SELECT id, name, recipe_id, is_recipe_assigned, category_1, category_2, category_3
+        FROM r365.menu_items ORDER BY id
+    ''')
     menus = db.fetchall()
     db.execute('SELECT pos_item_id, menu_item FROM r365.pos_items ORDER BY pos_item_id')
     positions = db.fetchall()
@@ -133,6 +217,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true', help='Insert new unique matches; preserve existing mappings.')
     parser.add_argument('--report', type=Path, default=Path('output/menu_item_mapping_review.csv'))
+    parser.add_argument('--items-report', type=Path, default=Path('output/menu_items_needing_setup.csv'),
+                        help='Review Toast-matched R365 items missing a recipe or categories.')
     args = parser.parse_args(argv)
     with DatabaseConnection() as db:
         # Keep source reads and existing mappings consistent throughout this run.
@@ -142,15 +228,15 @@ def main(argv=None):
         if args.write and not exists:
             raise ValueError('Apply db_utils/schema/core_menu_item_mapping.sql before --write')
         proposed, report = build_mapping(toast_items, menus, positions, existing)
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        with args.report.open('w', encoding='utf-8', newline='') as stream:
-            writer = csv.DictWriter(stream, fieldnames=REPORT_COLUMNS)
-            writer.writeheader()
-            writer.writerows(report)
+        item_review = write_review_reports(
+            args.report, args.items_report, report, toast_items, menus,
+        )
         inserted = write_mappings(db, proposed) if args.write else 0
     print(f"Toast rows={len(toast_items):,}; new matches={len(proposed):,}; inserted={inserted:,}.")
     print(', '.join(f'{status}={count:,}' for status, count in sorted(Counter(row['status'] for row in report).items())))
     print(f"{'Write complete' if args.write else 'Read-only preview'}; report: {args.report}")
+    print(f'Recipe/category review rows={len(item_review):,}; report: {args.items_report}')
+    print_missing_category_2(item_review)
 
 
 if __name__ == '__main__':

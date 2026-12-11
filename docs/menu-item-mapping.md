@@ -55,6 +55,48 @@ an audit of committed inserts. The printed inserted count is emitted after commi
 No source tables are modified. New mappings commit in one transaction; database
 errors propagate and roll back the insert batch.
 
+## Recipe and category review
+
+Both mapping commands also export Toast-matched R365 items that need setup in
+R365. Use `src.menu-item-map` for the existing legacy database or
+`src.menu-mapping` for DataMart-V2. Database targets and insert rules are unchanged.
+
+```sh
+.venv/bin/python -m src.menu-item-map --items-report output/menu_items_needing_setup.csv
+.venv/bin/python -m src.menu-mapping --dry-run --items-report output/v2_menu_items_needing_setup.csv
+```
+
+These are also the default setup report paths for each command. `--write` on the
+legacy command or a normal V2 run inserts new ID mappings and exports both reports
+in the same run. `--report` and `--items-report` must name different files.
+
+Both commands also print a short list of matching R365 item names with null or
+blank `category_2` to standard output. Each full concept-prefixed name appears
+once, even when matched at multiple restaurants. Items missing only a recipe or
+other categories remain in the CSV review without appearing in this list.
+
+The setup review uses `r365.menu_items` fields imported from `MenuItems.csv` and
+restaurant-scoped Toast items already in the database. Import fresh exports first;
+this command does not download CSVs, call APIs, or change recipes/categories in
+R365. It replaces the active `src.menu-item-mapping` API discovery command, now
+preserved in `archive/src/menu-item-mapping.py`.
+
+An item appears when its concept-prefixed name matches Toast and `recipe_id` is
+blank or **any** of `category_1`, `category_2`, `category_3` is blank (including
+whitespace). `missing_fields` identifies the work needed. The report includes the
+recipe-assignment flag, recipe ID, current categories, R365 name/ID, and Toast and
+restaurant identities. Existing ID mappings and missing/ambiguous POS links do not
+exclude setup work. Multiple R365 candidates remain visible for manual review;
+they are never automatically chosen for mapping. Rows retain restaurant scope
+and distinct Toast/R365 IDs, so shared names can appear more than once.
+
+The old discovery exclusions remain: names listed in repository `specialty.txt`,
+prefixes `No `, `Seat `, `& `, `Splash `, and suffixes ` Allergy`, `for Salad`,
+`for Steak`, `for Sand`, `for Taco`, ` Catering`, `for Cali-Club`, `for Edge`.
+These exclusions apply only to the setup review, not to mapping inserts. The old
+`--start_date` API scan is no longer needed; the review uses current imported data.
+Each run overwrites both review files, including headers when there are no rows.
+
 ## Matching rules
 
 1. Resolve the Toast restaurant to exactly one company restaurant.

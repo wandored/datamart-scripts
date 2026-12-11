@@ -97,6 +97,7 @@ class V2MenuUpdateTests(unittest.TestCase):
 class V2MappingTests(unittest.TestCase):
     def setUp(self):
         self.report = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'report.csv'
+        self.items_report = self.report.with_name('items.csv')
         self.enterContext(redirect_stdout(io.StringIO()))
         self.parameters = {'database': 'test-v2'}
         self.enterContext(patch.object(mapping, 'load_database_parameters', return_value=self.parameters))
@@ -112,26 +113,38 @@ class V2MappingTests(unittest.TestCase):
         self.write = self.enterContext(patch.object(mapping.matching, 'write_mappings', return_value=1))
 
     def test_default_inserts_v2_matches_and_commits(self):
-        mapping.main(['--report', str(self.report)])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            mapping.main(['--report', str(self.report), '--items-report', str(self.items_report)])
         self.connect.assert_called_once_with(**self.parameters)
         self.assertEqual(self.write.call_args.args[1], [(1, UUID(int=4), UUID(int=1), 1000)])
         self.connection.commit.assert_called_once()
         self.assertIn('matched', self.report.read_text())
+        self.assertIn('recipe_id|category_1|category_2|category_3', self.items_report.read_text())
+        self.assertIn('R365 items missing category_2 (1):\n  Casual - Burger\n', output.getvalue())
 
     def test_preview_reads_only_and_missing_table_blocks_writes(self):
         self.read.return_value = (*self.sources[:4], False)
-        mapping.update_mapping(self.report, dry_run=True)
+        mapping.update_mapping(self.report, dry_run=True, items_report_path=self.items_report)
         self.assertIn('READ ONLY', self.connection.cursor.return_value.execute.call_args.args[0])
         self.write.assert_not_called()
         with self.assertRaisesRegex(ValueError, 'Apply'):
-            mapping.update_mapping(self.report)
+            mapping.update_mapping(self.report, items_report_path=self.items_report)
         self.write.assert_not_called()
         self.connection.rollback.assert_called_once()
 
     def test_mapping_failure_rolls_back(self):
         self.write.side_effect = psycopg2.DataError('synthetic')
         with self.assertRaises(psycopg2.DataError):
-            mapping.update_mapping(self.report)
+            mapping.update_mapping(self.report, items_report_path=self.items_report)
+        self.connection.rollback.assert_called_once()
+        self.connection.commit.assert_not_called()
+
+    def test_setup_report_failure_prevents_mapping_inserts(self):
+        self.items_report.mkdir()
+        with self.assertRaises(IsADirectoryError):
+            mapping.update_mapping(self.report, items_report_path=self.items_report)
+        self.write.assert_not_called()
         self.connection.rollback.assert_called_once()
         self.connection.commit.assert_not_called()
 

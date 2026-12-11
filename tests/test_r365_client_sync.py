@@ -13,7 +13,7 @@ from db_utils.r365_utils import R365Client
 from db_utils.r365_importers import get_vendor_invoices
 from test_r365_invoice_sync import module
 
-mapping = importlib.import_module('src.menu-item-mapping')
+mapping = importlib.import_module('archive.src.menu-item-mapping')
 
 
 def response(payload):

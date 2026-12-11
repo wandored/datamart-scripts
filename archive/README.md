@@ -22,3 +22,10 @@ Legacy public-schema writers and the `src.run_all_updates` runner remain active.
 Explicit DataMart-V2 writers, core/reporting writers, read-only reports, shared
 API clients, CSV validators, and SQL definitions remain outside this archive.
 Future archival requires explicit user authorization by name or category.
+
+On 2026-12-10 the user also authorized archival of `src/menu-item-mapping.py`
+after consolidating its discovery workflow into `src/menu-item-map.py` and the
+V2 wrapper `src/menu-mapping.py`. The active commands review imported R365 menu
+fields for missing recipe/category setup and retain the specialty/modifier
+exclusions. The historical API scan is preserved under `archive/src/`;
+its regression tests now import that archived module.

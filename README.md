@@ -48,10 +48,20 @@ Validate the CSVs and preview mapping without database writes:
 .venv/bin/python -m src.run_v2_updates --dry-run
 ```
 
-The runner calls `src.update_recipe_csvs`, `src.update_menu_csvs`, then
+The runner first calls `src.update_weekly_recipe_costs` to freeze the completed
+fiscal week before definitions change, then `src.update_recipe_csvs`,
+`src.update_menu_csvs`, then
 `src.menu-mapping`, optional `src.budget-update` with `--budget-year YEAR`, and
 `src.refresh_reporting`, followed by the read-only `src.audit_recipes` step.
 Each step commits separately; execution failure stops subsequent steps.
+Weekly snapshot publication is Wednesday-only, immutable and idempotent; recipes
+with missing prices retain NULL full costs and a separate known subtotal.
+Deploy the [weekly costing migration and provenance bootstrap](docs/weekly-recipe-costs.md)
+before adopting this runner. Existing installations encountering slow costing also
+need the [conversion performance migration](docs/weekly-recipe-costs.md#performance-correction-for-existing-installations).
+Costing prints stage timings and defaults to a 300-second SQL statement timeout. Snapshot dry-run calculates against V2 in a read-only
+transaction; midweek previews are estimates. Historical backfills explicitly use
+current recipes at historical prices and never replace a published week.
 Reporting refresh and audit each run once after all imports succeed.
 Recipe and mapping dry runs read DataMart-V2 in read-only transactions and write
 local review files; menu CSV validation is offline. To validate only menu/POS

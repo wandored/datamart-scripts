@@ -7,8 +7,8 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("src.update_recipe_csvs", "src.update_menu_csvs", "src.menu-mapping",
-           "src.refresh_reporting", "src.audit_recipes")
+MODULES = ("src.update_weekly_recipe_costs", "src.update_recipe_csvs", "src.update_menu_csvs",
+           "src.menu-mapping", "src.refresh_reporting", "src.audit_recipes")
 
 
 def main(argv=None):

@@ -177,7 +177,7 @@ class V2MappingTests(unittest.TestCase):
 
     def test_runner_orders_imports_before_mapping_and_stops_on_import_failure(self):
         self.assertEqual(run_v2_updates.MODULES,
-                         ('src.update_recipe_csvs', 'src.update_menu_csvs', 'src.menu-mapping',
+                         ('src.update_weekly_recipe_costs', 'src.update_recipe_csvs', 'src.update_menu_csvs', 'src.menu-mapping',
                           'src.refresh_reporting', 'src.audit_recipes'))
         with patch.object(run_v2_updates.subprocess, 'run', side_effect=[
             Mock(returncode=0), Mock(returncode=1),

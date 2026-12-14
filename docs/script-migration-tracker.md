@@ -109,3 +109,22 @@ are prepared for review; production cleanup has not been executed. See
 | `src/weekly-item-base-cost.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 
 Legacy `toast`/`r365` schema test writers and their dedicated support modules were archived at the user’s request on 2026-12-08. Public-schema writers, core/reporting writers, read-only reports, and explicit DataMart-V2 writers remain active. No database objects or data were changed.
+
+
+## Weekly V2 costing (2026-12-14)
+
+`src.update_weekly_recipe_costs` is a new DataMart-V2-only manual writer, pending
+operator deployment of `reporting_weekly_costs_migration.sql`. It runs before
+recipe/menu imports in `src.run_v2_updates`. `src.weekly_cost_source` adds shared
+provenance to the existing reporting refresh transaction. No V1 scripts are
+converted, removed, or archived by this change. See
+[weekly costing deployment, validation and backfill policy](weekly-recipe-costs.md).
+
+
+The weekly costing performance correction adds the reviewed, manual V2-only
+`r365_convert_uom_fast_paths_migration.sql`. It retains the existing conversion
+rules while avoiding equivalence lookups for same-unit/same-measure conversions.
+Existing weekly installations apply only that additional migration and refresh
+reporting afterward. The costing CLI now reports stages, bounds SQL statement
+duration and rolls back cleanly on cancellation. No production migration was run
+by development.

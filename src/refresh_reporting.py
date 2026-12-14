@@ -9,6 +9,7 @@ from psycopg2 import sql
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.v2_config import ConfigurationError, load_database_parameters
+from src.weekly_cost_source import prepare_refresh, record_refresh
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ def refresh_reporting(*, dry_run=False):
     parameters = load_database_parameters()
     completed = []
     with DatabaseConnection(connection_parameters=parameters) as db:
+        tracked = prepare_refresh(db)
         for schema, view in MATERIALIZED_VIEWS:
             name = f"{schema}.{view}"
             identifier = sql.Identifier(schema, view)
@@ -41,6 +43,8 @@ def refresh_reporting(*, dry_run=False):
             db.execute(sql.SQL("SELECT COUNT(*) AS row_count FROM {};").format(identifier))
             row_count = db.fetchone()['row_count']
             completed.append((name, perf_counter() - started, row_count))
+        if tracked:
+            record_refresh(db)
     # Completion means the transaction committed, including all requested views.
     for name, elapsed, row_count in completed:
         logger.info("Refresh complete: %s; elapsed=%.2fs; rows=%s", name, elapsed, f"{row_count:,}")

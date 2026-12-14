@@ -174,8 +174,9 @@ class V2RunnerTests(unittest.TestCase):
     def test_reviewed_reduction_override_is_forwarded_only_to_recipe_step(self):
         with patch.object(run_v2_updates.subprocess, 'run', return_value=Mock(returncode=0)) as run:
             self.assertEqual(run_v2_updates.main(['--allow-recipe-reduction', '--dry-run']), 0)
-        self.assertIn('--allow-large-reduction', run.call_args_list[0].args[0])
-        self.assertFalse(any('--allow-large-reduction' in call.args[0] for call in run.call_args_list[1:]))
+        self.assertIn('--allow-large-reduction', run.call_args_list[1].args[0])
+        self.assertFalse(any('--allow-large-reduction' in call.args[0]
+                             for i, call in enumerate(run.call_args_list) if i != 1))
 
     def test_runner_uses_project_interpreter_and_forwards_dry_run(self):
         with patch.object(run_v2_updates.subprocess, 'run', return_value=Mock(returncode=0)) as run:

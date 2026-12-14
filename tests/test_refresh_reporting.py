@@ -27,6 +27,8 @@ class ReportingRefreshTests(unittest.TestCase):
         self.parameters = {'database': 'test-v2'}
         self.config = self.enterContext(patch.object(
             refresh_reporting, 'load_database_parameters', return_value=self.parameters))
+        self.enterContext(patch.object(refresh_reporting, 'record_refresh'))
+        self.enterContext(patch.object(refresh_reporting, 'prepare_refresh', return_value=False))
         self.connection = Mock(autocommit=False)
         self.cursor = self.connection.cursor.return_value
         self.cursor.fetchone.return_value = {'row_count': 1234}
@@ -164,7 +166,7 @@ class ReportingRunnerTests(unittest.TestCase):
                                     for call in run.call_args_list))
 
     def test_each_preceding_failure_prevents_refresh_including_budget(self):
-        for args, prior_steps in (([], 3), (['--budget-year', '2026'], 4)):
+        for args, prior_steps in (([], 4), (['--budget-year', '2026'], 5)):
             for failed_step in range(prior_steps):
                 with self.subTest(args=args, failed_step=failed_step), patch.object(
                         run_v2_updates.subprocess, 'run', side_effect=
@@ -176,14 +178,14 @@ class ReportingRunnerTests(unittest.TestCase):
 
     def test_failed_refresh_makes_runner_fail(self):
         with patch.object(run_v2_updates.subprocess, 'run', side_effect=
-                          [Mock(returncode=0)] * 3 + [Mock(returncode=1)]) as run:
+                          [Mock(returncode=0)] * 4 + [Mock(returncode=1)]) as run:
             self.assertEqual(run_v2_updates.main([]), 1)
         self.assertEqual(run.call_args.args[0][2], 'src.refresh_reporting')
         self.assertNotIn('src.audit_recipes', [call.args[0][2] for call in run.call_args_list])
 
     def test_audit_execution_failure_makes_runner_fail(self):
         with patch.object(run_v2_updates.subprocess, 'run', side_effect=
-                          [Mock(returncode=0)] * 4 + [Mock(returncode=1)]) as run:
+                          [Mock(returncode=0)] * 5 + [Mock(returncode=1)]) as run:
             self.assertEqual(run_v2_updates.main([]), 1)
         self.assertEqual(run.call_args.args[0][2], 'src.audit_recipes')
 

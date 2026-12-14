@@ -141,7 +141,7 @@ RECIPE_BOOLEANS = ("key_item", "active", "available_in_inventory")
 INGREDIENT_KEYS = ("recipe", "item", "uofm")
 
 
-def _read_recipe_csv(path, columns, keys, numbers=(), booleans=()):
+def _read_recipe_csv(path, columns, keys, numbers=(), booleans=(), *, allow_duplicates=False):
     # Keep identifiers, leading zeroes, and literal strings such as "NA" intact.
     frame = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     missing = set(columns) - set(frame.columns)
@@ -178,7 +178,7 @@ def _read_recipe_csv(path, columns, keys, numbers=(), booleans=()):
             frame["id"] = frame["id"].map(UUID)
         except (ValueError, AttributeError):
             raise ValueError(f"{path}: invalid recipe ID") from None
-    if frame.duplicated(list(keys)).any():
+    if not allow_duplicates and frame.duplicated(list(keys)).any():
         raise ValueError(f"{path}: duplicate conflict keys {keys}; import aborted")
     frame = frame.astype(object).where(pd.notna(frame), None)
     return _convert_export_datetimes(frame, path)
@@ -192,3 +192,9 @@ def get_recipe_items_csv(path=DOWNLOADS / "RecipeItems.csv"):
 def get_ingredients_csv(path=DOWNLOADS / "ingredients.csv"):
     """Return ingredient lines without inventing source IDs or resolving names."""
     return _read_recipe_csv(path, INGREDIENT_COLUMNS, INGREDIENT_KEYS, ("qty", "yield_percent"))
+
+
+def get_ingredient_snapshot_csv(path=DOWNLOADS / "ingredients.csv"):
+    """V2 complete snapshot; preserve repeated lines without inventing source IDs."""
+    return _read_recipe_csv(path, INGREDIENT_COLUMNS, INGREDIENT_KEYS,
+                            ("qty", "yield_percent"), allow_duplicates=True)

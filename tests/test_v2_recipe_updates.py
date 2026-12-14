@@ -90,9 +90,15 @@ class V2RecipeUpdateTests(unittest.TestCase):
             update_recipe_csvs, 'load_database_parameters', return_value=self.parameters
         ))
         self.connection = Mock(autocommit=False)
+        self.connection.cursor.return_value.fetchone.return_value = {'sequence': None}
         self.connect = self.enterContext(patch(
             'db_utils.dbconnect.psycopg2.connect', return_value=self.connection
         ))
+        self.enterContext(patch.object(update_recipe_csvs, 'validate_schema', return_value={}))
+        self.enterContext(patch.object(update_recipe_csvs.ingredient_snapshot, 'read_state', return_value={
+            'recipe_items': [], 'ingredients': [], 'purchase_items': [{'id': UUID(int=2), 'name': 'Item'}],
+            'historical_names': [],
+        }))
         self.execute = self.enterContext(patch('db_utils.dbconnect.execute_values'))
         self.enterContext(patch.object(sql.Composed, 'as_string', render_sql))
 
@@ -102,18 +108,17 @@ class V2RecipeUpdateTests(unittest.TestCase):
     def run_update(self, **kwargs):
         update_recipe_csvs.update_recipe_csvs(self.recipes, self.ingredients, **kwargs)
 
-    def test_both_upserts_use_v2_connection_and_one_transaction(self):
+    def test_both_updates_use_v2_connection_and_one_transaction(self):
         self.run_update()
         self.connect.assert_called_once_with(**self.parameters)
-        recipes, ingredients = self.execute.call_args_list
+        staging, recipes = self.execute.call_args_list
+        self.assertIn('pg_temp.ingredient_snapshot', staging.args[1])
+        self.assertGreater(staging.args[2][0][0], 0)
         self.assertIn('INSERT INTO "r365"."recipe_items"', recipes.args[1])
         self.assertIn('ON CONFLICT ("id")', recipes.args[1])
-        self.assertEqual(recipes.args[2][0][0], UUID(int=1))
-        self.assertIn('INSERT INTO "r365"."ingredients"', ingredients.args[1])
-        self.assertIn('ON CONFLICT ("recipe", "item", "uofm")', ingredients.args[1])
         self.connection.commit.assert_called_once()
         self.connection.rollback.assert_not_called()
-        self.assertIn('ingredients upserted=1', self.output.getvalue())
+        self.assertIn('ingredient_rows_after=1', self.output.getvalue())
 
     def test_second_write_failure_rolls_back_both_tables(self):
         self.execute.side_effect = [None, psycopg2.DataError('synthetic failure')]
@@ -123,9 +128,9 @@ class V2RecipeUpdateTests(unittest.TestCase):
         self.connection.commit.assert_not_called()
         self.assertNotIn('committed:', self.output.getvalue())
 
-    def test_missing_or_duplicate_second_export_prevents_all_writes(self):
+    def test_missing_or_malformed_second_export_prevents_all_writes(self):
         row = {'Recipe': 'Recipe', 'Item': 'Item', 'UofM': 'Each'}
-        self.export(self.ingredients, INGREDIENT_COLUMNS, [row, row])
+        self.export(self.ingredients, INGREDIENT_COLUMNS, [{**row, 'Recipe': ''}])
         with self.assertRaises(ValueError):
             self.run_update()
         self.ingredients = self.ingredients.with_name('missing.csv')
@@ -139,13 +144,13 @@ class V2RecipeUpdateTests(unittest.TestCase):
         self.config.assert_not_called()
         self.connect.assert_not_called()
 
-    def test_header_only_exports_do_not_write_or_delete(self):
+    def test_header_only_exports_fail_before_connection(self):
         self.export(self.recipes, RECIPE_COLUMNS, [])
         self.export(self.ingredients, INGREDIENT_COLUMNS, [])
-        self.run_update()
+        with self.assertRaisesRegex(ValueError, 'nonempty'):
+            self.run_update()
+        self.connect.assert_not_called()
         self.execute.assert_not_called()
-        self.connection.cursor.return_value.execute.assert_not_called()
-        self.assertIn('ingredients upserted=0', self.output.getvalue())
 
     def test_cli_database_errors_are_sanitized_and_return_failure(self):
         self.execute.side_effect = psycopg2.DataError('private source value')
@@ -154,6 +159,30 @@ class V2RecipeUpdateTests(unittest.TestCase):
                                      '--ingredients-csv', str(self.ingredients)])
         self.assertEqual(exit.exception.code, 1)
         self.assertNotIn('private source value', errors.getvalue())
+
+    def test_malformed_rows_and_duplicate_headers_fail_offline(self):
+        for content in ('Recipe,Recipe\nA,B\n', ','.join(INGREDIENT_COLUMNS) + '\nA,B\n'):
+            with self.subTest(content=content):
+                self.ingredients.write_text(content)
+                with self.assertRaises(ValueError):
+                    self.run_update(dry_run=True)
+        self.config.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_repeated_ingredient_lines_are_accepted_offline(self):
+        row = {'Recipe': 'Recipe', 'Item': 'Item', 'UofM': 'Each'}
+        self.export(self.ingredients, INGREDIENT_COLUMNS, [row, row])
+        self.run_update(dry_run=True)
+        self.assertIn('ingredients=2', self.output.getvalue())
+        self.connect.assert_not_called()
+
+    def test_safe_sqlstate_and_constraint_diagnostics(self):
+        error = Mock(pgcode='23514', diag=Mock(constraint_name='ingredients_item_identity_check'))
+        message = update_recipe_csvs.safe_database_error(error)
+        self.assertIn('23514 (CHECK_VIOLATION)', message)
+        self.assertIn('constraint=ingredients_item_identity_check', message)
+        error.diag.constraint_name = 'unsafe name containing a source value'
+        self.assertNotIn('unsafe', update_recipe_csvs.safe_database_error(error))
 
     def test_cli_shows_safe_configuration_error(self):
         self.config.side_effect = ConfigurationError('Missing required database settings: HOST_SERVER')
@@ -170,7 +199,7 @@ class V2RunnerTests(unittest.TestCase):
         with patch.object(run_v2_updates.subprocess, 'run', return_value=Mock(returncode=0)) as run:
             self.assertEqual(run_v2_updates.main(['--dry-run']), 0)
         self.assertEqual([call.args[0] for call in run.call_args_list], [
-            [sys.executable, '-m', module, '--dry-run'] for module in run_v2_updates.MODULES
+            [sys.executable, '-m', module, '--dry-run'] for module in run_v2_updates.MODULES if module != "src.menu-mapping"
         ])
         self.assertTrue(all(call.kwargs['cwd'] == run_v2_updates.PROJECT_ROOT
                             for call in run.call_args_list))

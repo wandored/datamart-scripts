@@ -39,7 +39,7 @@ run all converted manual updates with:
 .venv/bin/python -m src.run_v2_updates
 ```
 
-Validate the CSVs and preview mapping without database writes:
+Validate the CSVs offline without database access:
 
 ```sh
 .venv/bin/python -m src.run_v2_updates --dry-run
@@ -47,8 +47,10 @@ Validate the CSVs and preview mapping without database writes:
 
 The runner calls `src.update_recipe_csvs`, `src.update_menu_csvs`, then
 `src.menu-mapping`. Each step commits separately; failure stops subsequent steps.
-CSV dry runs need no database access; the mapping dry run reads DataMart-V2 in a
-read-only transaction and writes a local review CSV. To validate only menu/POS
+The runner dry run needs no database access and skips menu mapping. For the
+existing database-backed mapping preview, run `src.menu-mapping --dry-run` separately.
+Use `.venv/bin/python -m src.run_v2_updates --validate-schema` for read-only
+recipe schema and reporting-view checks without CSVs or database writes. To validate only menu/POS
 exports offline, run `.venv/bin/python -m src.update_menu_csvs --dry-run`.
 Run the import modules directly to override input files with `--recipe-items-csv
 PATH`, `--ingredients-csv PATH`, `--menu-items-csv PATH`, or `--pos-items-csv PATH`.
@@ -61,14 +63,20 @@ for DataMart-V2. The JSON uses the existing `HOST_SERVER`,
 `PSYCOPG2_DATABASE`, `PSYCOPG2_USER`, and `PSYCOPG2_PASS` setting names. The new
 runner never uses `.env/pgdb_config.json` and stops if any update fails.
 
-The recipe importer validates both CSVs before connecting, preserves all source
-fields, and upserts `r365.recipe_items` by `id` and `r365.ingredients` by
-`(recipe, item, uofm)` in one transaction. Either both writes commit or both roll
-back. Rows absent from a later export remain stored, including old ingredient
-keys after a rename. Header-only exports make no changes. Invalid or duplicate
-keys fail the entire import. Counts report total upserted rows, without splitting
-inserts from updates. The legacy ingredient script's costing, substitutions, and
-report generation remain separate work to review.
+The recipe importer validates complete, nonempty exports before connecting and
+upserts recipe UUIDs while refreshing the complete ingredient snapshot in one
+transaction. It preserves repeated ingredient lines, retains unambiguously
+matched line IDs, populates parent/item UUIDs and removes absent ingredient lines
+only after staging validates. Reductions/removals over 20% require explicit
+`--allow-large-reduction` after review. Ambiguous edited line matches fail safely;
+unresolved name identities remain NULL and are reported. Production uses a
+BY DEFAULT identity for `ingredient_line_id` (even though `column_default` is NULL).
+No table or view migration is run automatically.
+
+See [recipe CSV refresh](docs/recipe-csv-refresh.md) for verified schema evidence,
+identifier and exact-name matching rules, completeness requirements, limitations,
+commands and diagnostics. [Post-import verification SQL](db_utils/schema/r365_recipe_post_import_verify.sql)
+is read-only. Historical weekly cost snapshots and reporting calculations are unchanged.
 
 The menu/POS importer validates both exports first, preserves source fields and
 upserts both `r365.menu_items` and `r365.pos_items` by UUID `id` in one transaction.
@@ -244,28 +252,17 @@ from `sync_csv_tables`, so future API loaders can supply the same normalized fra
 
 ### R365 recipe and ingredient CSV imports
 
-Before the first weekly CSV import, apply `db_utils/schema/r365_recipes.sql`
-to create `r365.recipe_items` and `r365.ingredients`. Before each weekly run,
-download fresh exports to `downloads/RecipeItems.csv` and `downloads/ingredients.csv`
-(paths resolve relative to the repository). Use `--week --tables recipe_items ingredients` to import only these exports.
-Both files are validated before weekly writes or API requests; missing files,
-changed headers, invalid values, or duplicate keys fail the run. Header-only
-files are valid and leave stored rows unchanged. Files are not downloaded automatically,
-and reusing an old file reimports its old values.
-
-Recipe items upsert by the exported UUID. Ingredients have no exported ID and
-upsert by `(recipe, item, uofm)`; quantities and other fields update in place.
-All exported fields are retained with explicit snake-case column names; dates
-use `timestamp without time zone` because the files provide no timezone. Both tables commit
-together. Rows absent from subsequent files remain stored, including old ingredient
-keys after a rename or unit change. Existing public reporting tables are unchanged.
-`db_utils/r365_csv_importers.py` handles CSV retrieval and normalization separately
-from `sync_recipe_tables`, allowing future API adapters to supply the same frames.
-When ingredient API IDs become available, their key mapping will need a migration.
+Use the manual V2 commands above and the
+[recipe CSV refresh guide](docs/recipe-csv-refresh.md). Archived API CSV writers
+retain their legacy composite-key behavior and must not be used against V2.
+The production ingredient primary key is `ingredient_line_id`; full snapshot
+refresh replaces the previous name/unit upsert behavior.
 
 ### Existing CSV table datetime migration
 
-For existing installations, stop CSV imports and apply
+This is a historical migration for installations still using text timestamps.
+Current production V2 already has timestamp columns; do not reapply this migration
+for the ingredient refresh. For older installations, stop CSV imports and review
 [`db_utils/schema/r365_csv_datetime_migration.sql`](db_utils/schema/r365_csv_datetime_migration.sql)
 before importing again:
 

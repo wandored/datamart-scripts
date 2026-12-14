@@ -6,7 +6,11 @@ All existing scripts and supporting Python modules start with **Needs review** u
 
 Before creating any new database-writing script, always ask which database it should target. The intended default is `DataMart-V2` using `/etc/datamart-scripts/datamart_config.json`; always confirm the target with the user before creating the script. Run converted manual updates with `.venv/bin/python -m src.run_v2_updates` after downloading the CSVs. No automated schedule is configured.
 
-The recipe conversions preserve raw R365 export fields and upsert both tables together. They do not copy the legacy ingredient costing/reporting transformations or remove missing rows. The user confirmed a successful live DataMart-V2 update on 2026-12-07.
+Recipe/ingredient exports were confirmed complete on 2026-12-11. V2 now plans UUID-based
+composition snapshots, preserves repeated lines, removes stale ingredient lines,
+and retains absent recipe masters as inactive. Identifier and reporting migrations
+are prepared for review; production cleanup has not been executed. See
+[recipe snapshot synchronization](recipe-snapshot-sync.md).
 
 | Script/module | Status | Replacement / review notes |
 | --- | --- | --- |
@@ -28,9 +32,10 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/item-conversion-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering-online.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/menu-item-map.py` | Reviewed; active | Consolidated recipe/category setup review on 2026-12-10 using imported menu fields and concept-aware Toast matches; specialty/modifier exclusions retained. Existing legacy target and insert-only mapping behavior preserved. |
+| `src/menu-item-map.py` | Archived | User authorized archival on 2026-12-11; preserved at `archive/src/menu-item-map.py`. Shared functions moved to `src/menu_item_matching.py`; use the V2 runner for imports, mapping, and stdout review. |
+| `src/menu_item_matching.py` | Reviewed; active shared utility | Extracted unchanged matching/source-read/insert/report functions from the legacy command on 2026-12-11. No CLI or default database connection; V2 target remains explicit in the caller. |
 | `src/menu-mapping.py` | Reviewed; active | V2 mapping after menu/POS imports in `src.run_v2_updates`; default inserts, `--dry-run` previews using read-only V2 access. Reuses the consolidated recipe/category setup report. |
-| `src/menu-item-mapping.py` | Archived | User authorized consolidation and archival on 2026-12-10. Preserved at `archive/src/menu-item-mapping.py`; setup review now runs with `src.menu-item-map` (legacy) or `src.menu-mapping` (V2), using imported tables instead of daily API scans. |
+| `src/menu-item-mapping.py` | Archived | User authorized consolidation and archival on 2026-12-10. Preserved at `archive/src/menu-item-mapping.py`; setup review now runs with `src.menu-mapping` (V2), using imported tables instead of daily API scans. |
 | `src/menu-item-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/odata-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/profit_and_loss_store_report.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -71,7 +76,9 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/recipe-ingredients-flat.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/recipe-table-update.py` | Copied; active | `src.update_recipe_csvs` → `r365.recipe_items`; legacy reporting consumers still need review. |
 | `src/run_all_updates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/run_v2_updates.py` | New; active | DataMart-V2 manual update support. |
+| `src/run_v2_updates.py` | Reviewed; active | Authoritative manual V2 runner; recipe/menu imports, mappings, optional budgets, reporting refresh, then read-only recipe audit. Stops on the first execution failure and propagates dry-run to every step; audit configuration warnings do not fail the run. |
+| `src/audit_recipes.py` | New; active read-only V2 | Queries the reporting calculation exception view, materialized item conversion flags, source definition flags and active menu recipe assignments. Consolidated stdout/CSV reports, exact global UUID/path counts, advisory configuration warnings, nonzero execution errors, and offline dry-run. Registered after refresh. |
+| `src/refresh_reporting.py` | New; active | Explicit V2-only reporting materialized view refresh, `r365.mv_recipe_components` then dependent `r365.mv_recipe_item_quantities`, each followed by ANALYZE and row count. Ordered view collection, transactional rollback, timing logs, nonzero failure status and offline dry-run. Runs after optional budgets and before the read-only audit. |
 | `src/stockcount_category_totals.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/suggested_gratuity.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/suggested_gratuity_toast.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -95,8 +102,9 @@ The recipe conversions preserve raw R365 export fields and upsert both tables to
 | `src/toast_sync/values.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/values.py`; ingestion now belongs to datamart-ingestion. |
 | `src/toast_sync/writing.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/writing.py`; ingestion now belongs to datamart-ingestion. |
 | `src/uofm-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/update_recipe_csvs.py` | New; active | DataMart-V2 manual update support. |
-| `src/update_menu_csvs.py` | New; active | Validates MenuItems.csv and PosItems.csv before upserting both V2 source tables in one transaction; registered before mapping in the manual runner. |
+| `src/update_recipe_csvs.py` | Reviewed; active V2 | Complete recipe/ingredient snapshots with UUID resolution, exact historical names, validated staging, stale-line removal, inactive recipe retention, reduction guards and a read-only V2 dry-run. Requires reviewed identifier migration; registered first in the manual runner. |
+| `src/recipe_snapshot.py` | New; active shared utility | Pure UUID/alias resolution and multiset planning, dependency checks, transactional ingredient staging/application, and durable exact-name history. Never writes API-managed purchase items. |
+| `src/update_menu_csvs.py` | Reviewed; active | Validates both exports before transactional V2 upserts; nonempty complete MenuItems exports activate present UUIDs and deactivate missing UUIDs, preserving history and mapping references. Empty menu exports skip reconciliation. Requires `r365_menu_items_active_migration.sql` on existing V2 tables; registered before mapping in the manual runner. |
 | `src/upload_csv_to_db.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/weekly-item-base-cost.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 

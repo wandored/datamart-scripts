@@ -2,17 +2,13 @@
 
 import argparse
 from collections import Counter
-from importlib import import_module
 from pathlib import Path
 
 import psycopg2
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.v2_config import ConfigurationError, load_database_parameters
-
-
-# Reuse the established matching, reporting and insert-only rules.
-matching = import_module("src.menu-item-map")
+from src import menu_item_matching as matching
 
 
 def update_mapping(report_path, *, dry_run=False,

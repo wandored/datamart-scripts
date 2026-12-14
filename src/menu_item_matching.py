@@ -1,15 +1,11 @@
-"""Match Toast menu items to concept-specific R365 menu and POS records.
+"""Shared Toast/R365 matching, source reads, inserts, and review reports.
 
-Default: read-only preview. Apply core_menu_item_mapping.sql before --write.
+Database connections and target configuration belong to the calling command.
 """
 
-import argparse
 import csv
 from collections import Counter, defaultdict
 from pathlib import Path
-
-from db_utils.dbconnect import DatabaseConnection
-
 
 REPORT_COLUMNS = (
     'restaurant_id', 'toast_restaurant_id', 'toast_menu_item_id', 'toast_name',
@@ -19,7 +15,7 @@ REPORT_COLUMNS = (
 )
 ITEM_REVIEW_COLUMNS = (
     'restaurant_id', 'toast_restaurant_id', 'toast_menu_item_id', 'toast_name',
-    'concept', 'r365_menu_item_id', 'r365_name', 'recipe_id', 'is_recipe_assigned',
+    'concept', 'r365_menu_item_id', 'r365_name', 'is_active', 'recipe_id', 'is_recipe_assigned',
     'category_1', 'category_2', 'category_3', 'missing_fields',
 )
 SPECIALTY_PATH = Path(__file__).resolve().parents[1] / 'specialty.txt'
@@ -69,7 +65,7 @@ def build_item_review(toast_items, menu_items, specialty_names):
                 'recipe_id', 'is_recipe_assigned', 'category_1', 'category_2', 'category_3',
             )})
             row.update(r365_menu_item_id=menu['id'], r365_name=menu['name'],
-                       missing_fields='|'.join(missing))
+                       is_active=menu.get('is_active', True), missing_fields='|'.join(missing))
             report.append(row)
     return sorted(report, key=lambda row: (
         normalize_name(row['concept']), normalize_name(row['toast_name']),
@@ -99,7 +95,8 @@ def write_review_reports(report_path, items_report_path, report, toast_items, me
 def print_missing_category_2(items):
     """Print each concept-prefixed R365 name once for manual categorization."""
     names = sorted({row['r365_name'] for row in items
-                    if not normalize_name(row['category_2'])}, key=normalize_name)
+                    if row.get('is_active', True) and not normalize_name(row['category_2'])},
+                   key=normalize_name)
     print(f'R365 items missing category_2 ({len(names):,}):')
     for name in names:
         print(f'  {name}')
@@ -178,7 +175,7 @@ def read_sources(db):
     ''')
     toast_items = db.fetchall()
     db.execute('''
-        SELECT id, name, recipe_id, is_recipe_assigned, category_1, category_2, category_3
+        SELECT id, name, is_active, recipe_id, is_recipe_assigned, category_1, category_2, category_3
         FROM r365.menu_items ORDER BY id
     ''')
     menus = db.fetchall()
@@ -211,33 +208,3 @@ def write_mappings(db, rows):
         ''', [(*row, 'concept_name') for row in rows[start:start + 500]], page_size=500)
         inserted += len(db.fetchall())
     return inserted
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--write', action='store_true', help='Insert new unique matches; preserve existing mappings.')
-    parser.add_argument('--report', type=Path, default=Path('output/menu_item_mapping_review.csv'))
-    parser.add_argument('--items-report', type=Path, default=Path('output/menu_items_needing_setup.csv'),
-                        help='Review Toast-matched R365 items missing a recipe or categories.')
-    args = parser.parse_args(argv)
-    with DatabaseConnection() as db:
-        # Keep source reads and existing mappings consistent throughout this run.
-        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' +
-                   ('' if args.write else ', READ ONLY'))
-        toast_items, menus, positions, existing, exists = read_sources(db)
-        if args.write and not exists:
-            raise ValueError('Apply db_utils/schema/core_menu_item_mapping.sql before --write')
-        proposed, report = build_mapping(toast_items, menus, positions, existing)
-        item_review = write_review_reports(
-            args.report, args.items_report, report, toast_items, menus,
-        )
-        inserted = write_mappings(db, proposed) if args.write else 0
-    print(f"Toast rows={len(toast_items):,}; new matches={len(proposed):,}; inserted={inserted:,}.")
-    print(', '.join(f'{status}={count:,}' for status, count in sorted(Counter(row['status'] for row in report).items())))
-    print(f"{'Write complete' if args.write else 'Read-only preview'}; report: {args.report}")
-    print(f'Recipe/category review rows={len(item_review):,}; report: {args.items_report}')
-    print_missing_category_2(item_review)
-
-
-if __name__ == '__main__':
-    main()

@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import UUID
 
-module = importlib.import_module('src.menu-item-map')
+from src import menu_item_matching as module
+
+legacy = importlib.import_module('archive.src.menu-item-map')
 
 
 class MenuMappingTests(unittest.TestCase):
@@ -19,6 +21,8 @@ class MenuMappingTests(unittest.TestCase):
             dict(r365_name='Casual - Burger', category_2=None),
             dict(r365_name='Casual - Soup', category_2='  '),
             dict(r365_name='Casual - Salad', category_2='Salad', recipe_id=None),
+            dict(r365_name='Steakhouse - FRIED', category_2=None, is_active=False),
+            dict(r365_name='Steakhouse - JACK DANIELS HONEY', category_2=None, is_active=False),
         ]
         output = io.StringIO()
         with redirect_stdout(output):
@@ -114,11 +118,11 @@ class MenuMappingTests(unittest.TestCase):
     def test_preview_is_read_only_and_write_requires_schema(self):
         menus, pos = self.sources()
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(module, 'DatabaseConnection') as connection, \
-                patch.object(module, 'read_sources', return_value=([self.toast()], menus, pos, [], False)), \
-                patch.object(module, 'write_mappings') as write:
+                patch.object(legacy, 'DatabaseConnection') as connection, \
+                patch.object(legacy, 'read_sources', return_value=([self.toast()], menus, pos, [], False)), \
+                patch.object(legacy, 'write_mappings') as write:
             path = Path(directory) / 'review.csv'
-            module.main(['--report', str(path), '--items-report', str(path.with_name('items.csv'))])
+            legacy.main(['--report', str(path), '--items-report', str(path.with_name('items.csv'))])
             db = connection.return_value.__enter__.return_value
             self.assertIn('READ ONLY', db.execute.call_args.args[0])
             write.assert_not_called()
@@ -127,17 +131,17 @@ class MenuMappingTests(unittest.TestCase):
                 items = list(csv.DictReader(stream))
             self.assertEqual(items[0]['missing_fields'], 'recipe_id|category_1|category_2|category_3')
             with self.assertRaisesRegex(ValueError, 'Apply'):
-                module.main(['--write', '--report', str(path)])
+                legacy.main(['--write', '--report', str(path)])
             write.assert_not_called()
 
     def test_write_failure_reaches_transaction_exit(self):
         menus, pos = self.sources()
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(module, 'DatabaseConnection') as connection, \
-                patch.object(module, 'read_sources', return_value=([self.toast()], menus, pos, [], True)), \
-                patch.object(module, 'write_mappings', side_effect=RuntimeError('write failed')):
+                patch.object(legacy, 'DatabaseConnection') as connection, \
+                patch.object(legacy, 'read_sources', return_value=([self.toast()], menus, pos, [], True)), \
+                patch.object(legacy, 'write_mappings', side_effect=RuntimeError('write failed')):
             with self.assertRaises(RuntimeError):
-                module.main(['--write', '--report', str(Path(directory) / 'review.csv'),
+                legacy.main(['--write', '--report', str(Path(directory) / 'review.csv'),
                              '--items-report', str(Path(directory) / 'items.csv')])
             self.assertIs(connection.return_value.__exit__.call_args.args[0], RuntimeError)
 
@@ -167,12 +171,12 @@ class MenuMappingTests(unittest.TestCase):
         previous = [dict(restaurant_id=1, toast_menu_item_id=UUID(int=99),
                          r365_menu_item_id=UUID(int=10), r365_pos_item_id=1000)]
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(module, 'DatabaseConnection'), \
-                patch.object(module, 'read_sources', return_value=([self.toast()], menus, [], previous, True)), \
-                patch.object(module, 'write_mappings') as write:
+                patch.object(legacy, 'DatabaseConnection'), \
+                patch.object(legacy, 'read_sources', return_value=([self.toast()], menus, [], previous, True)), \
+                patch.object(legacy, 'write_mappings') as write:
             path = Path(directory) / 'review.csv'
             items_path = Path(directory) / 'items.csv'
-            module.main(['--report', str(path), '--items-report', str(items_path)])
+            legacy.main(['--report', str(path), '--items-report', str(items_path)])
             write.assert_not_called()
             with items_path.open(newline='') as stream:
                 items = list(csv.DictReader(stream))

@@ -38,8 +38,12 @@ class BudgetValidationTests(unittest.TestCase):
         runner = importlib.import_module("src.run_v2_updates")
         with patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(runner.main(["--budget-year", "2026", "--dry-run"]), 0)
-        self.assertEqual(run.call_args_list[-1].args[0][1:],
+        self.assertEqual(run.call_args_list[-3].args[0][1:],
                          ["-m", "src.budget-update", "--target", "v2", "--year", "2026", "--dry-run"])
+        self.assertEqual(run.call_args_list[-2].args[0][1:],
+                         ["-m", "src.refresh_reporting", "--dry-run"])
+        self.assertEqual(run.call_args_list[-1].args[0][1:],
+                         ["-m", "src.audit_recipes", "--dry-run"])
 
     def test_reject_invalid_records(self):
         for column, value in [

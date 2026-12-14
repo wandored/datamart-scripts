@@ -2,7 +2,7 @@
 
 ## DataMart-V2
 
-`src.menu-mapping` reuses the legacy matching and insert-only rules below with an
+`src.menu-mapping` uses shared functions in `src/menu_item_matching.py` with an
 explicit DataMart-V2 connection from `/etc/datamart-scripts/datamart_config.json`.
 It never loads legacy credentials. Run a preview or insert new mappings with:
 
@@ -11,75 +11,93 @@ It never loads legacy credentials. Run a preview or insert new mappings with:
 .venv/bin/python -m src.menu-mapping
 ```
 
-This new command writes by default. Its default report is
+This command writes by default. Its default report is
 `output/v2_menu_mapping_review.csv`; override it with `--report PATH`.
 Preview reads the V2 database but does not require the mapping table to exist.
 For writes, apply `db_utils/schema/core_menu_item_mapping.sql` to V2 first.
 Source tables and restaurant links must already exist in V2.
 
+Use one command for the complete workflow after downloading fresh
+`RecipeItems.csv`, `ingredients.csv`, `MenuItems.csv`, and `PosItems.csv` into
+`downloads/`:
+
+```sh
+.venv/bin/python -m src.run_v2_updates
+```
+
 `src.run_v2_updates` imports recipe CSVs, then menu/POS CSVs, then runs this
-mapping command. Each step commits independently and failure stops the runner.
+mapping command to insert new mappings and print the missing-category-2 list.
+Optional budget imports run next, followed by the
+[reporting materialized view refresh](reporting-refresh.md) and read-only
+[recipe exception audit](recipe-audit.md).
+Each step commits independently and failure stops the runner.
 `--dry-run` propagates to each step: CSV validation is offline; mapping uses a
-read-only V2 transaction. The legacy commands below remain active.
+read-only V2 transaction. A dry run validates CSVs without importing them, so
+its review reflects the currently stored tables. Toast data must already be
+current through ingestion.
 
-## Legacy command
+The legacy `src.menu-item-map` command is archived at
+`archive/src/menu-item-map.py`; use the V2 workflow above.
 
-`src.menu-item-map` links each restaurant-scoped Toast menu-item UUID to the
-concept-level R365 menu-item UUID and numeric POS item ID. It reads the imported
-tables, not the external APIs or CSV downloads.
+## Source data and reports
+
+The mapping step links each restaurant-scoped Toast menu-item UUID to the
+concept-level R365 menu-item UUID and numeric POS item ID. It reads imported
+V2 tables; the runner handles the preceding R365 CSV imports.
 
 Restaurant identity comes from `toast.menu_items.restaurant_id =
 core.restaurants.toast_guid`. The mapping stores `core.restaurants.id` and uses
 `core.restaurants.concept` to build the R365 name (`Casual - Burger`, for example).
 Restaurants must have both a Toast GUID and R365 GUID configured.
 
-## Preview and write
-
-Run a read-only preview first. The mapping table need not exist for preview:
-
-```sh
-.venv/bin/python -m src.menu-item-map
-```
-
-Apply `db_utils/schema/core_menu_item_mapping.sql` once, then insert the proposed
-unique matches:
-
-```sh
-.venv/bin/python -m src.menu-item-map --write
-```
-
-The default report is `output/menu_item_mapping_review.csv`; use `--report PATH`
-to change it. Each run overwrites that report. The report includes all Toast rows,
-statuses, candidate IDs, and existing decisions; it is a preview of matching, not
-an audit of committed inserts. The printed inserted count is emitted after commit.
-No source tables are modified. New mappings commit in one transaction; database
-errors propagate and roll back the insert batch.
+Each run overwrites the reports. The mapping report includes all Toast rows,
+statuses, candidate IDs, and existing decisions; it is a preview of matching,
+not an audit of committed inserts. The printed inserted count follows commit.
+Mapping does not modify source tables. New mappings commit in one transaction;
+database errors propagate and roll back the insert batch.
 
 ## Recipe and category review
 
-Both mapping commands also export Toast-matched R365 items that need setup in
-R365. Use `src.menu-item-map` for the existing legacy database or
-`src.menu-mapping` for DataMart-V2. Database targets and insert rules are unchanged.
+The V2 mapping command also exports Toast-matched R365 items needing setup.
+The default setup report is `output/v2_menu_items_needing_setup.csv`; override it
+with `--items-report PATH`. `--report` and `--items-report` must name different
+files. Both reports are generated during normal runs and previews.
 
-```sh
-.venv/bin/python -m src.menu-item-map --items-report output/menu_items_needing_setup.csv
-.venv/bin/python -m src.menu-mapping --dry-run --items-report output/v2_menu_items_needing_setup.csv
-```
-
-These are also the default setup report paths for each command. `--write` on the
-legacy command or a normal V2 run inserts new ID mappings and exports both reports
-in the same run. `--report` and `--items-report` must name different files.
-
-Both commands also print a short list of matching R365 item names with null or
-blank `category_2` to standard output. Each full concept-prefixed name appears
-once, even when matched at multiple restaurants. Items missing only a recipe or
+The command also prints a short list of matching R365 item names with null or
+blank `category_2` and `is_active = true` to standard output. Each full
+concept-prefixed name appears once, even when matched at multiple restaurants.
+Items missing only a recipe or
 other categories remain in the CSV review without appearing in this list.
 
+## Active menu items
+
+For an existing V2 installation, apply
+[`r365_menu_items_active_migration.sql`](../db_utils/schema/r365_menu_items_active_migration.sql)
+before running the CSV importer or mapping command. This adds the non-null
+`is_active` boolean with a default of true; it does not delete data or change keys.
+New installations get this column from `r365_pos_menu_items.sql`.
+
+`MenuItems.csv` must be a **complete export of active items**, without category or
+location filters. On each nonempty import, present UUIDs are upserted as active;
+previously active UUIDs absent from the export become inactive. A returning UUID
+reactivates even if its name changed. Omission defines inactivity for this workflow;
+the export does not supply an explicit archived flag. POS rows are not deactivated.
+An empty menu export skips status reconciliation rather than deactivating all rows.
+
+Menu/POS upserts and menu status changes commit together. The importer reports
+how many menu rows became inactive and lists their names/IDs after commit.
+Historical menu rows and existing mappings remain intact. Matching rules remain
+unchanged; the setup CSV retains inactive items with an `is_active` column,
+while the stdout missing-category list excludes them. A standalone mapping run
+uses the last imported status, so run `src.run_v2_updates` after downloading a
+fresh complete export. A dry run validates CSVs without changing stored status.
+
+## Setup review fields
+
 The setup review uses `r365.menu_items` fields imported from `MenuItems.csv` and
-restaurant-scoped Toast items already in the database. Import fresh exports first;
-this command does not download CSVs, call APIs, or change recipes/categories in
-R365. It replaces the active `src.menu-item-mapping` API discovery command, now
-preserved in `archive/src/menu-item-mapping.py`.
+restaurant-scoped Toast items already in the database. It does not change recipes
+or categories in R365. The former API discovery command is preserved in
+`archive/src/menu-item-mapping.py`.
 
 An item appears when its concept-prefixed name matches Toast and `recipe_id` is
 blank or **any** of `category_1`, `category_2`, `category_3` is blank (including

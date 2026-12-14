@@ -29,3 +29,9 @@ V2 wrapper `src/menu-mapping.py`. The active commands review imported R365 menu
 fields for missing recipe/category setup and retain the specialty/modifier
 exclusions. The historical API scan is preserved under `archive/src/`;
 its regression tests now import that archived module.
+
+On 2026-12-11 the user authorized archival of the legacy mapping command
+`src/menu-item-map.py`, now preserved at `archive/src/menu-item-map.py`.
+Shared matching and reporting functions live in `src/menu_item_matching.py`;
+the active V2 command does not import archived code. Use `src.run_v2_updates`
+to import CSVs, insert new V2 mappings, and print items missing category 2.

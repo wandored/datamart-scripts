@@ -65,7 +65,9 @@ formats and options with `--target v1`. No import runs automatically during test
 The manual V2 runner registers Excel budgets as an opt-in step:
 `.venv/bin/python -m src.run_v2_updates --budget-year 2026`.
 Add `--dry-run` for validation. Without `--budget-year`, its existing recipe,
-menu and mapping steps are unchanged. For CSV budgets or an edited review CSV,
+menu and mapping steps still run. Reporting materialized views refresh after the
+optional budget import succeeds, followed by a read-only recipe exception audit.
+For CSV budgets or an edited review CSV,
 use the standalone budget command above. No schedule is configured.
 
 ## Validation and transaction behavior

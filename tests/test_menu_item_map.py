@@ -1,14 +1,41 @@
+import csv
 import importlib
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import UUID
 
-module = importlib.import_module('src.menu-item-map')
+from src import menu_item_matching as module
+
+legacy = importlib.import_module('archive.src.menu-item-map')
 
 
 class MenuMappingTests(unittest.TestCase):
+    def test_stdout_lists_only_missing_category_2_and_deduplicates_concept_names(self):
+        items = [
+            dict(r365_name='Steakhouse - Burger', category_2=None),
+            dict(r365_name='Casual - Burger', category_2=None),
+            dict(r365_name='Casual - Burger', category_2=None),
+            dict(r365_name='Casual - Soup', category_2='  '),
+            dict(r365_name='Casual - Salad', category_2='Salad', recipe_id=None),
+            dict(r365_name='Steakhouse - FRIED', category_2=None, is_active=False),
+            dict(r365_name='Steakhouse - JACK DANIELS HONEY', category_2=None, is_active=False),
+        ]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            module.print_missing_category_2(items)
+        self.assertEqual(output.getvalue().splitlines(), [
+            'R365 items missing category_2 (3):',
+            '  Casual - Burger', '  Casual - Soup', '  Steakhouse - Burger',
+        ])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            module.print_missing_category_2([])
+        self.assertEqual(output.getvalue(), 'R365 items missing category_2 (0):\n')
+
     def toast(self, restaurant=1, concept='Casual', name='Burger'):
         return dict(restaurant_id=restaurant, toast_restaurant_id=UUID(int=restaurant),
                     toast_menu_item_id=UUID(int=99), toast_name=name,
@@ -91,25 +118,91 @@ class MenuMappingTests(unittest.TestCase):
     def test_preview_is_read_only_and_write_requires_schema(self):
         menus, pos = self.sources()
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(module, 'DatabaseConnection') as connection, \
-                patch.object(module, 'read_sources', return_value=([self.toast()], menus, pos, [], False)), \
-                patch.object(module, 'write_mappings') as write:
+                patch.object(legacy, 'DatabaseConnection') as connection, \
+                patch.object(legacy, 'read_sources', return_value=([self.toast()], menus, pos, [], False)), \
+                patch.object(legacy, 'write_mappings') as write:
             path = Path(directory) / 'review.csv'
-            module.main(['--report', str(path)])
+            legacy.main(['--report', str(path), '--items-report', str(path.with_name('items.csv'))])
             db = connection.return_value.__enter__.return_value
             self.assertIn('READ ONLY', db.execute.call_args.args[0])
             write.assert_not_called()
             self.assertIn('matched', path.read_text())
+            with path.with_name('items.csv').open(newline='') as stream:
+                items = list(csv.DictReader(stream))
+            self.assertEqual(items[0]['missing_fields'], 'recipe_id|category_1|category_2|category_3')
             with self.assertRaisesRegex(ValueError, 'Apply'):
-                module.main(['--write', '--report', str(path)])
+                legacy.main(['--write', '--report', str(path)])
             write.assert_not_called()
 
     def test_write_failure_reaches_transaction_exit(self):
         menus, pos = self.sources()
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(module, 'DatabaseConnection') as connection, \
-                patch.object(module, 'read_sources', return_value=([self.toast()], menus, pos, [], True)), \
-                patch.object(module, 'write_mappings', side_effect=RuntimeError('write failed')):
+                patch.object(legacy, 'DatabaseConnection') as connection, \
+                patch.object(legacy, 'read_sources', return_value=([self.toast()], menus, pos, [], True)), \
+                patch.object(legacy, 'write_mappings', side_effect=RuntimeError('write failed')):
             with self.assertRaises(RuntimeError):
-                module.main(['--write', '--report', str(Path(directory) / 'review.csv')])
+                legacy.main(['--write', '--report', str(Path(directory) / 'review.csv'),
+                             '--items-report', str(Path(directory) / 'items.csv')])
             self.assertIs(connection.return_value.__exit__.call_args.args[0], RuntimeError)
+
+    def test_recipe_and_each_category_are_reviewed_independently(self):
+        complete = dict(id=UUID(int=10), name='Casual - Burger', recipe_id=UUID(int=50),
+                        is_recipe_assigned=True, category_1='Food', category_2='Entree', category_3='Burger')
+        self.assertEqual(module.build_item_review([self.toast()], [complete], []), [])
+        for field in ('recipe_id', 'category_1', 'category_2', 'category_3'):
+            for blank in (None, '', '  '):
+                with self.subTest(field=field, blank=blank):
+                    menu = {**complete, field: blank}
+                    report = module.build_item_review([self.toast()], [menu], [])
+                    self.assertEqual(len(report), 1)
+                    self.assertEqual(report[0]['missing_fields'], field)
+
+    def test_review_preserves_concepts_restaurants_and_ambiguous_r365_candidates(self):
+        menus, _ = self.sources()
+        menus.append(dict(id=UUID(int=30), name='casual - burger'))
+        toast = [self.toast(1), self.toast(2), self.toast(3, 'Steakhouse'), self.toast(1)]
+        report = module.build_item_review(toast, menus, [])
+        self.assertEqual(len(report), 5)
+        self.assertEqual({row['r365_menu_item_id'] for row in report if row['concept'] == 'Steakhouse'},
+                         {UUID(int=20)})
+
+    def test_setup_review_includes_existing_mappings_without_pos_matches(self):
+        menus, _ = self.sources()
+        previous = [dict(restaurant_id=1, toast_menu_item_id=UUID(int=99),
+                         r365_menu_item_id=UUID(int=10), r365_pos_item_id=1000)]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(legacy, 'DatabaseConnection'), \
+                patch.object(legacy, 'read_sources', return_value=([self.toast()], menus, [], previous, True)), \
+                patch.object(legacy, 'write_mappings') as write:
+            path = Path(directory) / 'review.csv'
+            items_path = Path(directory) / 'items.csv'
+            legacy.main(['--report', str(path), '--items-report', str(items_path)])
+            write.assert_not_called()
+            with items_path.open(newline='') as stream:
+                items = list(csv.DictReader(stream))
+            self.assertEqual(items[0]['r365_menu_item_id'], str(UUID(int=10)))
+            self.assertIn('existing_unmatched_pos', path.read_text())
+
+    def test_review_retains_specialty_and_modifier_exclusions(self):
+        names = ['No Cheese', 'Seat 1', '& Sauce', 'Splash Soda', 'Peanut Allergy',
+                 'Sauce for Salad', 'Sauce for Steak', 'Sauce for Sand', 'Sauce for Taco',
+                 'Burger Catering', 'Sauce for Cali-Club', 'Sauce for Edge', 'Special Modifier']
+        toast = [self.toast(name=name) for name in names]
+        menus = [dict(id=UUID(int=index + 1), name=f'Casual - {name}')
+                 for index, name in enumerate(names)]
+        self.assertEqual(module.build_item_review(toast, menus, ['Special Modifier']), [])
+
+    def test_empty_and_unlinked_sources_and_report_path_collision(self):
+        menus, _ = self.sources()
+        self.assertEqual(module.build_item_review([], menus, []), [])
+        self.assertEqual(module.build_item_review([self.toast()], [], []), [])
+        for changes in ({'restaurant_id': None}, {'r365_guid': None}, {'concept': None},
+                        {'toast_name': None}):
+            self.assertEqual(module.build_item_review([{**self.toast(), **changes}], menus, []), [])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'review.csv'
+            with self.assertRaisesRegex(ValueError, 'different paths'):
+                module.write_review_reports(path, path, [], [], [])
+            module.write_review_reports(path, path.with_name('items.csv'), [], [], [])
+            with path.with_name('items.csv').open(newline='') as stream:
+                self.assertEqual(list(csv.reader(stream)), [list(module.ITEM_REVIEW_COLUMNS)])

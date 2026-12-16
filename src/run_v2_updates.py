@@ -1,4 +1,4 @@
-"""Run all converted manual DataMart-V2 updates, stopping on the first failure."""
+"""Run centralized manual V2 updates, refresh reporting, and audit recipe configuration."""
 
 import argparse
 import subprocess
@@ -7,18 +7,21 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("src.update_recipe_csvs", "src.update_menu_csvs", "src.menu-mapping")
+MODULES = ("src.update_weekly_recipe_costs", "src.update_recipe_csvs", "src.update_menu_csvs",
+           "src.menu-mapping", "src.refresh_reporting", "src.audit_recipes")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--validate-schema", action="store_true", help="Read-only recipe schema/view validation only")
-    mode.add_argument("--dry-run", action="store_true", help="Validate CSVs offline; skip database-backed menu mapping")
+    mode.add_argument("--dry-run", action="store_true", help="Preview weekly costs read-only and validate CSVs offline; skip menu mapping")
     parser.add_argument("--budget-year", help="Also import Excel budgets for this fiscal year (manual opt-in)")
-    parser.add_argument("--allow-large-reduction", action="store_true", help="Allow reviewed recipe snapshot reductions above 20%%")
+    parser.add_argument("--allow-large-reduction", "--allow-recipe-reduction", action="store_true", help="Allow reviewed recipe snapshot reductions above 20%%")
     args = parser.parse_args(argv)
-    modules = (*MODULES, "src.budget-update") if args.budget_year else MODULES
+    modules = list(MODULES)
+    if args.budget_year:
+        modules.insert(modules.index('src.refresh_reporting'), 'src.budget-update')
     if args.validate_schema:
         modules = ("src.update_recipe_csvs",)
     for module in modules:

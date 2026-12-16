@@ -43,6 +43,7 @@ class V2MenuUpdateTests(unittest.TestCase):
         self.config = self.enterContext(patch.object(
             update_menu_csvs, 'load_database_parameters', return_value=self.parameters))
         self.connection = Mock(autocommit=False)
+        self.connection.cursor.return_value.fetchall.return_value = []
         self.connect = self.enterContext(patch(
             'db_utils.dbconnect.psycopg2.connect', return_value=self.connection))
         self.execute = self.enterContext(patch('db_utils.dbconnect.execute_values'))
@@ -66,7 +67,12 @@ class V2MenuUpdateTests(unittest.TestCase):
             self.assertIn('ON CONFLICT ("id")', call.args[1])
             self.assertIn('DO UPDATE SET', call.args[1])
         self.assertEqual(menu.args[2][0][0], UUID(int=1))
+        self.assertIn('"is_active" = EXCLUDED."is_active"', menu.args[1])
+        self.assertIs(menu.args[2][0][-1], True)
         self.assertEqual(pos.args[2][0][1], 1000)
+        reconcile = self.connection.cursor.return_value.execute.call_args
+        self.assertIn('SET is_active = FALSE', reconcile.args[0])
+        self.assertEqual(reconcile.args[1], ([UUID(int=1)],))
         self.connection.commit.assert_called_once()
         self.connection.rollback.assert_not_called()
 
@@ -92,11 +98,22 @@ class V2MenuUpdateTests(unittest.TestCase):
         self.export(self.positions, POS_ITEM_COLUMNS, [])
         self.update()
         self.execute.assert_not_called()
+        statements = self.connection.cursor.return_value.execute.call_args_list
+        self.assertFalse(any('SET is_active' in call.args[0] for call in statements))
+
+    def test_reconciliation_failure_rolls_back_both_imports(self):
+        self.connection.cursor.return_value.execute.side_effect = [None, psycopg2.DataError('synthetic')]
+        with self.assertRaises(psycopg2.DataError):
+            self.update()
+        self.assertEqual(self.execute.call_count, 2)
+        self.connection.rollback.assert_called_once()
+        self.connection.commit.assert_not_called()
 
 
 class V2MappingTests(unittest.TestCase):
     def setUp(self):
         self.report = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'report.csv'
+        self.items_report = self.report.with_name('items.csv')
         self.enterContext(redirect_stdout(io.StringIO()))
         self.parameters = {'database': 'test-v2'}
         self.enterContext(patch.object(mapping, 'load_database_parameters', return_value=self.parameters))
@@ -112,26 +129,38 @@ class V2MappingTests(unittest.TestCase):
         self.write = self.enterContext(patch.object(mapping.matching, 'write_mappings', return_value=1))
 
     def test_default_inserts_v2_matches_and_commits(self):
-        mapping.main(['--report', str(self.report)])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            mapping.main(['--report', str(self.report), '--items-report', str(self.items_report)])
         self.connect.assert_called_once_with(**self.parameters)
         self.assertEqual(self.write.call_args.args[1], [(1, UUID(int=4), UUID(int=1), 1000)])
         self.connection.commit.assert_called_once()
         self.assertIn('matched', self.report.read_text())
+        self.assertIn('recipe_id|category_1|category_2|category_3', self.items_report.read_text())
+        self.assertIn('R365 items missing category_2 (1):\n  Casual - Burger\n', output.getvalue())
 
     def test_preview_reads_only_and_missing_table_blocks_writes(self):
         self.read.return_value = (*self.sources[:4], False)
-        mapping.update_mapping(self.report, dry_run=True)
+        mapping.update_mapping(self.report, dry_run=True, items_report_path=self.items_report)
         self.assertIn('READ ONLY', self.connection.cursor.return_value.execute.call_args.args[0])
         self.write.assert_not_called()
         with self.assertRaisesRegex(ValueError, 'Apply'):
-            mapping.update_mapping(self.report)
+            mapping.update_mapping(self.report, items_report_path=self.items_report)
         self.write.assert_not_called()
         self.connection.rollback.assert_called_once()
 
     def test_mapping_failure_rolls_back(self):
         self.write.side_effect = psycopg2.DataError('synthetic')
         with self.assertRaises(psycopg2.DataError):
-            mapping.update_mapping(self.report)
+            mapping.update_mapping(self.report, items_report_path=self.items_report)
+        self.connection.rollback.assert_called_once()
+        self.connection.commit.assert_not_called()
+
+    def test_setup_report_failure_prevents_mapping_inserts(self):
+        self.items_report.mkdir()
+        with self.assertRaises(IsADirectoryError):
+            mapping.update_mapping(self.report, items_report_path=self.items_report)
+        self.write.assert_not_called()
         self.connection.rollback.assert_called_once()
         self.connection.commit.assert_not_called()
 
@@ -140,13 +169,16 @@ class V2MappingTests(unittest.TestCase):
             result = subprocess.run([
                 sys.executable, '-c',
                 f'import sys, importlib; m = importlib.import_module({module!r}); '
-                'assert "db_utils.config" not in sys.modules; m.main(["--help"])',
+                'assert "db_utils.config" not in sys.modules; '
+                'assert not any(name.startswith("archive.") for name in sys.modules); '
+                'm.main(["--help"])',
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_runner_orders_imports_before_mapping_and_stops_on_import_failure(self):
         self.assertEqual(run_v2_updates.MODULES,
-                         ('src.update_recipe_csvs', 'src.update_menu_csvs', 'src.menu-mapping'))
+                         ('src.update_weekly_recipe_costs', 'src.update_recipe_csvs', 'src.update_menu_csvs', 'src.menu-mapping',
+                          'src.refresh_reporting', 'src.audit_recipes'))
         with patch.object(run_v2_updates.subprocess, 'run', side_effect=[
             Mock(returncode=0), Mock(returncode=1),
         ]) as run:

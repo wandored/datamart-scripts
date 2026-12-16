@@ -101,7 +101,7 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/update_recipe_csvs.py` | Reconciled; active | V2 recipe upsert and transactional ingredient snapshot refresh; offline dry run and read-only schema validation. No production import/DDL executed during reconciliation. |
 | `src/ingredient_snapshot.py`, `src/recipe_schema.py` | New; active helpers | Exact identity resolution, stable line matching, duplicate preservation, staging, reduction safeguards and production/view compatibility checks. |
 | `src/update_menu_csvs.py` | New; active | Validates MenuItems.csv and PosItems.csv before upserting both V2 source tables in one transaction; registered before mapping in the manual runner. |
-| `src/recipe_snapshot.py` | New; active shared utility | Pure UUID/alias resolution and multiset planning, dependency checks, transactional ingredient staging/application, and durable exact-name history. Never writes API-managed purchase items. |
+| `src/recipe_snapshot.py` | Retained historical implementation; not used by the manual runner | Pure UUID/alias resolution and multiset planning, dependency checks, transactional ingredient staging/application, and durable exact-name history. Never writes API-managed purchase items. |
 | `src/upload_csv_to_db.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/weekly-item-base-cost.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 

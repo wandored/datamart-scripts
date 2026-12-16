@@ -7,7 +7,7 @@ from unittest.mock import call, patch
 
 import pandas as pd
 
-module = importlib.import_module('src.menu-item-mapping')
+module = importlib.import_module('archive.src.menu-item-mapping')
 
 
 class EmptyMenuItemMappingTests(unittest.TestCase):

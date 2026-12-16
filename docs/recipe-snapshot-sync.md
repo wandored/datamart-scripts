@@ -1,5 +1,10 @@
 # DataMart-V2 recipe and ingredient snapshots
 
+> Historical design: the production-compatible importer and its offline dry run are
+> documented in [recipe CSV refresh](recipe-csv-refresh.md). The December 14
+> reconciliation supersedes this document’s importer, retirement, and migration
+> instructions. The manual runner now publishes weekly costs before imports.
+
 `src.run_v2_updates` is the centralized manual/CSV update entry point. Its order
 remains recipes and ingredients, menu/POS exports, menu mappings, optional budget
 import, reporting materialized view refresh, then read-only recipe exception audit.

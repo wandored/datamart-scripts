@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import UUID
 
 import requests
@@ -67,7 +67,9 @@ class SuggestedGratuityTests(unittest.TestCase):
             self.assertLessEqual((end - start).days, 31)
 
     def test_pagination_and_failed_continuation(self):
-        client = R365ODataClient()
+        with patch("db_utils.r365_utils.Config", SRVC_ROOT="https://example.test/views/",
+                   SRVC_USER=None, SRVC_PSWRD=None):
+            client = R365ODataClient()
         client.session.close()
         client.base_url = "https://example.test/views/"
         client.session = Mock()

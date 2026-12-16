@@ -12,6 +12,10 @@ from db_utils.config import Config
 from db_utils.dbconnect import DatabaseConnection
 
 
+class ToastLaborConfigurationError(ValueError):
+    """Required Labor credentials are absent from the local configuration."""
+
+
 def fetch_employees(client, restaurant_id):
     """Read Labor employees for reports without importing legacy ingestion writers."""
     response = client.request("/labor/v1/employees", restaurant_id, params=None)
@@ -28,7 +32,10 @@ class ToastClient:
             self.client_secret = Config.TOAST_LBR_SECRET
             self.token_cache_file = Config.TOAST_LBR_TOKEN_CACHE_FILE
             if not self.client_id or not self.client_secret:
-                raise ValueError("Labor credentials require TOAST_LBR_ID and TOAST_LBR_SECRET")
+                raise ToastLaborConfigurationError(
+                    "Labor credentials require LABOR_CLIENT_ID and LABOR_CLIENT_SECRET "
+                    "(or TOAST_LBR_ID and TOAST_LBR_SECRET)"
+                )
         elif credential_profile == "default":
             self.client_id = Config.CLIENT_ID
             self.client_secret = Config.CLIENT_SECRET

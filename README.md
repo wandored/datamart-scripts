@@ -26,6 +26,12 @@ Collection of utilities and scripts used to manage and update DataMart tables
 * specialty.txt # list of specialty items to exclude from menu engineering
 
 ## Running scripts
+Shared database and API settings are loaded from
+`/etc/datamart-scripts/datamart_config.json`, with no fallback to
+`.env/pgdb_config.json`. Toast Labor uses `LABOR_CLIENT_ID` and
+`LABOR_CLIENT_SECRET`; the older `TOAST_LBR_ID` and `TOAST_LBR_SECRET` names
+are also supported in that file. Token caches retain their existing paths.
+
 - scripts can be run from the command line using:
 python -m src.<script_name>
 

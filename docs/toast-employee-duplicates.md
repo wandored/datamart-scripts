@@ -9,9 +9,9 @@ Run the standalone report from the repository root:
 The script reads the configured restaurant GUIDs and names from `core.restaurants`,
 then retrieves the full employee list for each location using the existing Toast
 authentication and Labor GET client. It does not write to PostgreSQL, Toast, or
-R365. It uses `TOAST_LBR_ID` and `TOAST_LBR_SECRET` from the existing
-`.env/pgdb_config.json` secrets file, with a separate labor token cache alongside
-the normal Toast token cache. Other scripts retain their existing credentials.
+R365. It uses `LABOR_CLIENT_ID` and `LABOR_CLIENT_SECRET` from the existing
+`/etc/datamart-scripts/datamart_config.json` secrets file, with a separate labor
+token cache alongside the normal Toast token cache.
 The labor client requires the
 [`labor.employees:read` scope](https://doc.toasttab.com/doc/devguide/apiScopes.html);
 `labor:read` alone excludes employee information. HTTP 403 can mean the client
@@ -93,6 +93,11 @@ files contain personal employee data and should stay in your normal private
 working storage.
 
 ## R365 POS ID correction review
+
+This report requires `LABOR_CLIENT_ID` and `LABOR_CLIENT_SECRET` in the local
+`/etc/datamart-scripts/datamart_config.json`. The default Toast credentials are not used for Labor
+requests. If either Labor setting is missing, the command stops before Toast
+authentication and identifies the required settings without printing their values.
 
 For the active Toast employee report, run:
 

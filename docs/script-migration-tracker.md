@@ -128,3 +128,8 @@ Existing weekly installations apply only that additional migration and refresh
 reporting afterward. The costing CLI now reports stages, bounds SQL statement
 duration and rolls back cleanly on cancellation. No production migration was run
 by development.
+
+- Weekly recipe costs: added explicit DataMart-V2 `--correct` mode with six-day
+  calendar deadline, historical composition reuse and atomic correction audit.
+  Existing writer/connection target retained. Incremental migration and acceptance
+  SQL are documented in `weekly-recipe-costs.md`; no production writes performed.

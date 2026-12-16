@@ -1,7 +1,8 @@
-"""Publish immutable restaurant ingredient/recipe costs in DataMart-V2, manually."""
+"""Publish weekly DataMart-V2 costs; explicitly audit price corrections within six days."""
 
 import argparse
 from datetime import datetime
+from decimal import Decimal
 import json
 import sys
 from time import perf_counter
@@ -192,9 +193,89 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
     return summary
 
 
+def validate_correction_window(fiscal_week, now):
+    days = (now.astimezone(ZoneInfo('America/New_York')).date() - fiscal_week['week_end']).days
+    if not 1 <= days <= 6:
+        raise ValueError('Published week is outside the six-day correction window')
+
+
+def correct_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, reason=None,
+                 statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS):
+    if not dry_run and (not reason or not reason.strip()):
+        raise ValueError('--reason is required to publish a correction')
+    with DatabaseConnection(connection_parameters=parameters) as db:
+        if dry_run:
+            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        configure_timeout(db, statement_timeout_seconds)
+        if not dry_run:
+            db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK_KEY,))
+        db.execute("SELECT clock_timestamp() AS now")
+        now = db.fetchone()['now']
+        db.execute(CALENDAR_SQL)
+        checked = select_weeks(db.fetchall(), now.astimezone(ZoneInfo('America/New_York')).date(),
+                               year=fiscal_week['year'], periods=[fiscal_week['period']],
+                               week=fiscal_week['week'], backfill=True)[0]
+        validate_correction_window(checked, now)
+        db.execute("""SELECT run_id, week_end FROM reporting.weekly_cost_runs
+                      WHERE fiscal_year=%s AND fiscal_period=%s AND fiscal_week=%s
+                        AND execution_status='PUBLISHED'""",
+                   (checked['year'], checked['period'], checked['week']))
+        original = db.fetchone()
+        if not original:
+            raise ValueError('Correction requires an existing published weekly snapshot')
+        if original['week_end'] != checked['week_end']:
+            raise ValueError('Fiscal calendar no longer matches the published cutoff')
+        db.execute('SELECT reporting.check_weekly_correction_window(%s)', (original['run_id'],))
+        if restaurant_id is not None:
+            db.execute('SELECT 1 FROM reporting.weekly_recipe_cost WHERE run_id=%s AND restaurant_id=%s LIMIT 1',
+                       (original['run_id'], restaurant_id))
+            if not db.fetchone():
+                raise ValueError('Restaurant is absent from the published snapshot')
+        params = dict(checked, original_run_id=original['run_id'], restaurant_id=restaurant_id)
+        query = (SQL_ROOT / 'correct.sql').read_text()
+        # Keep PostgreSQL numeric JSON intact for publication; Python floats would lose precision.
+        timed_execute(db, 'Correction comparison',
+                      "SELECT COALESCE(jsonb_agg(changes) FILTER (WHERE changed), '[]'::jsonb)::text AS changes, "
+                      "COALESCE(jsonb_agg(changes), '[]'::jsonb)::text AS preview FROM (" +
+                      query + ') changes', params)
+        comparison = db.fetchone()
+        records = comparison['changes']
+        changes = json.loads(records, parse_float=Decimal)
+        for change in json.loads(comparison['preview'], parse_float=Decimal):
+            old, new = change['previous'], change['proposed']
+            if change['table'] == 'weekly_recipe_ingredient_cost':
+                continue
+            recipe = change['table'] == 'weekly_recipe_cost'
+            field = 'recipe_cost' if recipe else 'selected_unit_cost'
+            difference = None if old[field] is None or new[field] is None else new[field] - old[field]
+            print(json.dumps(dict(record=change['table'], restaurant_id=old['restaurant_id'],
+                name=old['recipe_name' if recipe else 'item_name'],
+                id=old['recipe_id' if recipe else 'item_id'], previous_cost=old[field],
+                proposed_cost=new[field], difference=difference,
+                previous_source=old.get('cost_source'), proposed_source=new.get('cost_source'),
+                previous_invoice_cost=old.get('invoice_unit_cost'), proposed_invoice_cost=new.get('invoice_unit_cost'),
+                previous_status=old['calculation_status'], proposed_status=new['calculation_status'],
+                previous_complete=old.get('recipe_complete'), proposed_complete=new.get('recipe_complete'),
+                previous_known_subtotal=old.get('known_subtotal'), proposed_known_subtotal=new.get('known_subtotal'),
+                inventory_masks_corrected_invoice=change['inventory_masks_invoice']), default=str, sort_keys=True))
+        if not changes:
+            print('No changed records; correction skipped.')
+            return {'skipped': True}
+        correction_id = uuid4()
+        if not dry_run:
+            db.execute('SELECT reporting.publish_weekly_correction(%s,%s,%s,%s::jsonb)',
+                       (original['run_id'], correction_id, reason.strip(), records))
+        print(f"{'Dry run' if dry_run else 'Published correction'}: {len(changes)} changed records; "
+              f"original_run_id={original['run_id']}" +
+              ('' if dry_run else f'; correction_id={correction_id}'))
+        return {'changed_records': len(changes), 'dry_run': dry_run}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--correct', action='store_true', help='Correct published prices within six days')
+    parser.add_argument('--reason', help='Required audit reason for correction publication')
     parser.add_argument('--year', type=int)
     parser.add_argument('--period', type=int, nargs='+', help='One or more fiscal periods')
     parser.add_argument('--week', type=int)
@@ -206,7 +287,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.statement_timeout_seconds <= 0:
         parser.error('--statement-timeout-seconds must be positive')
-    if args.restaurant_id is not None and not args.dry_run:
+    if args.correct and (args.backfill or args.year is None or not args.period or len(args.period) != 1 or args.week is None):
+        parser.error('--correct requires explicit --year, one --period and --week; excludes --backfill')
+    if args.correct and not args.dry_run and (not args.reason or not args.reason.strip()):
+        parser.error('--correct publication requires --reason')
+    if args.reason and not args.correct:
+        parser.error('--reason requires --correct')
+    if args.restaurant_id is not None and not args.dry_run and not args.correct:
         parser.error('--restaurant-id requires --dry-run')
     try:
         parameters = load_database_parameters()
@@ -216,8 +303,12 @@ def main(argv=None):
             configure_timeout(db, args.statement_timeout_seconds)
             db.execute(CALENDAR_SQL)
             weeks = select_weeks(db.fetchall(), now.date(), year=args.year, periods=args.period,
-                                 week=args.week, backfill=args.backfill)
+                                 week=args.week, backfill=args.backfill or args.correct)
         for fiscal_week in weeks:
+            if args.correct:
+                correct_week(parameters, fiscal_week, dry_run=args.dry_run, restaurant_id=args.restaurant_id,
+                             reason=args.reason, statement_timeout_seconds=args.statement_timeout_seconds)
+                continue
             process_week(parameters, fiscal_week, dry_run=args.dry_run, restaurant_id=args.restaurant_id,
                          backfill=args.backfill, statement_timeout_seconds=args.statement_timeout_seconds)
     except KeyboardInterrupt:

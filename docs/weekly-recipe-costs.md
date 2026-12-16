@@ -361,3 +361,102 @@ Local unittest discovery passed 470 tests with 51 opt-in checks skipped; the 45
 costing checks were also executed with their PostgreSQL tests enabled. Compilation
 and diff whitespace validation passed. Full production-week timing remains an
 operator validation after deploying the additional conversion migration.
+
+## Incremental corrections for already published weeks
+
+The initial migration, reporting refresh, and import have already been completed.
+**Do not rerun the initial migration or bootstrap steps** for this deployment.
+The database owner reviews and applies only this incremental migration to DataMart-V2:
+
+```sh
+psql 'service=datamart_v2' -X -v ON_ERROR_STOP=1 -f db_utils/schema/reporting_weekly_cost_corrections_migration.sql
+```
+
+No production migration or write is performed by development. The migration adds
+an append-only correction audit and narrowly scoped publication function. It
+preserves every existing row, key, run, menu mapping and reporting object. No
+reporting refresh is needed for corrections. Grant the actual weekly runtime role
+SELECT on `reporting.weekly_cost_corrections` and EXECUTE on
+`reporting.publish_weekly_correction(uuid,uuid,text,jsonb)`. Do not grant INSERT,
+UPDATE, DELETE or TRUNCATE on the audit table, or new direct UPDATE rights on the
+snapshot tables. The SECURITY DEFINER function must be owned by the trusted table
+owner; CREATE on reporting must remain restricted. Its search path is fixed.
+
+```sh
+.venv/bin/python -m src.update_weekly_recipe_costs --correct --year 2026 --period 13 --week 2 --restaurant-id 1 --dry-run
+.venv/bin/python -m src.update_weekly_recipe_costs --correct --year 2026 --period 13 --week 2 --restaurant-id 1 --reason "Corrected vendor invoice pricing"
+psql 'service=datamart_v2' -X -v ON_ERROR_STOP=1 -f docs/sql/weekly-cost-correction-acceptance.sql
+```
+
+Use the fiscal selectors actually stored in `core.calendar`; the example assumes
+its week 2 ends December 15. Omit restaurant-id for all restaurants present in the
+original snapshot, including restaurants that have since closed. Correction mode
+requires all three fiscal selectors, an existing publication, and a nonblank
+reason for writes. It cannot be combined with backfill. Dry runs are repeatable-read,
+read-only transactions and require no reason. They show changed ingredients,
+previous/proposed selected and invoice prices, sources, differences, inventory
+masking conflicts, and affected recipe costs/completeness. Unchanged rows are skipped.
+
+A Tuesday December 15, 2026 cutoff permits corrections Wednesday December 16
+through Monday December 21 at 23:59:59 America/New_York (including fractional
+seconds before midnight). Tuesday December 22 is locked. The database clock and
+calendar enforce this again after advisory-lock waits and before publication
+finishes. Calendar days, not elapsed 144-hour intervals, define the window.
+Estimates and frozen snapshots have the same correction deadline; correction does
+not upgrade an estimate's composition provenance.
+
+Corrections reread the existing Purchasing daily observation view against corrected
+V2 invoice data, aggregate all vendors on the latest eligible date, and exclude
+purchases after the original Tuesday. They retain stored inventory valuations,
+recipe lines, quantities, conversion validity, masters, component validity and menu
+mappings. No current recipe fingerprint or refresh is required; normal publication
+still enforces its original protections. Invoice observation eligibility and
+reporting-unit normalization remain owned by the Purchasing view. This workflow
+corrects prices, not historical recipe quantities or unit definitions. Observations
+must match the stored item/reporting-unit identity; there is no cross-unit fallback.
+
+When the eligible invoice price/date differs from the **original** publication,
+the corrected invoice takes precedence over retained inventory. Otherwise the
+original invoice/inventory date precedence applies. A retained inventory date at
+least as recent as the changed invoice is explicitly reported as
+`inventory_masks_corrected_invoice`. This is intentional: an old valuation must
+not hide a corrected price. Comparing against the original rather than the last
+correction keeps repeats stable. Reverting invoice data to its original price/date
+restores original precedence. An invoice removal can fall back to stored inventory
+or produce a missing-price exception. A change that leaves the daily aggregate
+identical does not create a correction.
+
+Each correction has a UUID, original run UUID, database timestamp, database login
+operator, reason, transaction identity, and full previous/proposed values for each
+changed ingredient, recipe and recipe line. JSON numeric values pass from PostgreSQL
+to publication without Python float conversion. The first previous value preserves
+the original publication; later entries form its revision history. Effective rows
+are updated atomically in the existing tables, so existing reports return exactly
+one effective cost without new joins or duplicate revisions. `run_id`,
+`calculated_at`, source document, original run status and original run summary counts
+remain the original publication metadata; use correction audit timestamps and
+aggregate effective rows for current completeness counts. This explicitly extends
+the original append-only detail policy solely for audited cost fields; composition
+and assignments remain immutable.
+
+Publication and correction share the existing transaction advisory lock. A waiter
+compares the winner's effective values and skips an identical retry. Any stale
+previous value, duplicated record, invalid field change, deadline violation or
+failed row update rolls back the whole correction and audit insert. Failed
+correction attempts are surfaced to the operator and do not leave a published audit
+entry. Normal weekly reruns continue to skip an already published week and never
+invoke correction implicitly. Retain backups and audit history; there is no force
+option to bypass the deadline.
+
+Correction validation (2026-12-15): 12 correction tests and all 45 existing weekly
+costing tests passed against isolated PostgreSQL 18.7 with the project Python 3.14
+environment. These cover the deadline, future purchases, historical composition,
+invoice/inventory conflicts, unchanged and repeated corrections, transaction
+rollback, concurrency, dry runs, missing-price completeness, runtime privileges,
+exact numeric preservation and read-only acceptance SQL. Full local discovery ran
+482 tests: 418 passed, 61 opt-in tests skipped, and three errors. The two budget
+CSV/XLSX dtype errors and one empty bonus-card redemption error were reproduced on
+an unchanged HEAD export with the same environment. No unrelated fixes were made.
+Compilation, CLI help and diff whitespace checks passed. Full production-sized
+correction performance remains an operator acceptance check; no production
+migration, refresh or write was executed.

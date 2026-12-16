@@ -86,7 +86,7 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/toast_employee_duplicates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_payments.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_product_mix.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_r365_employee_review.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/toast_r365_employee_review.py` | Reviewed; active | Read-only Toast/R365 reconciliation with local CSV output; restaurant scope and API credentials use shared `/etc/datamart-scripts/datamart_config.json` configuration. Requires explicit Toast Labor credentials; missing settings now produce an actionable error. No database writes or archival. |
 | `src/toast_sync/__init__.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_sync/configuration.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/configuration.py`; ingestion now belongs to datamart-ingestion. |
 | `src/toast_sync/dates.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/dates.py`; ingestion now belongs to datamart-ingestion. |

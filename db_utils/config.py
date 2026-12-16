@@ -5,8 +5,9 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parent
+CONFIG_PATH = Path("/etc/datamart-scripts/datamart_config.json")
 
-with open(".env/pgdb_config.json") as config_file:
+with open(CONFIG_PATH, encoding="utf-8") as config_file:
     config = json.load(config_file)
 
 
@@ -45,8 +46,8 @@ class Config:
     USER_ACCESS_TYPE = config.get("USER_ACCESS_TYPE")
     CLIENT_ID = config.get("CLIENT_ID")
     CLIENT_SECRET = config.get("CLIENT_SECRET")
-    TOAST_LBR_ID = config.get("TOAST_LBR_ID")
-    TOAST_LBR_SECRET = config.get("TOAST_LBR_SECRET")
+    TOAST_LBR_ID = config.get("LABOR_CLIENT_ID", config.get("TOAST_LBR_ID"))
+    TOAST_LBR_SECRET = config.get("LABOR_CLIENT_SECRET", config.get("TOAST_LBR_SECRET"))
     TOAST_LBR_TOKEN_CACHE_FILE = TOKEN_CACHE_FILE.with_name(
         f"{TOKEN_CACHE_FILE.stem}_labor{TOKEN_CACHE_FILE.suffix}"
     )

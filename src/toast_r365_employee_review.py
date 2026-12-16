@@ -13,7 +13,7 @@ import requests
 
 from db_utils.r365_importers import get_employees, get_locations
 from db_utils.r365_utils import R365Client, R365ODataClient
-from db_utils.toast_utils import ToastClient, fetch_employees
+from db_utils.toast_utils import ToastClient, ToastLaborConfigurationError, fetch_employees
 from src.toast_employee_duplicates import EMPLOYEE_COLUMNS, employee_rows, write_csv
 from src.toast_sync.locations import get_configured_restaurants
 
@@ -433,6 +433,13 @@ def main(argv=None):
         logging.info("%d active Toast records lack a confirmed active R365 match; %d candidate rows in active_employee_exceptions.csv",
                      len({(row["toast_restaurant_guid"], row["active_toast_guid"]) for row in exceptions}), len(exceptions))
         return 0
+    except ToastLaborConfigurationError:
+        logging.error(
+            "Employee reconciliation failed: Toast Labor credentials are missing. "
+            "Set LABOR_CLIENT_ID and LABOR_CLIENT_SECRET in /etc/datamart-scripts/datamart_config.json; "
+            "reports not completed"
+        )
+        return 1
     except Exception as exc:
         status = exc.response.status_code if isinstance(exc, requests.HTTPError) and exc.response is not None else "unavailable"
         logging.error("Employee reconciliation failed (%s, HTTP %s); reports not completed", type(exc).__name__, status)

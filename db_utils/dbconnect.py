@@ -30,7 +30,7 @@ class DatabaseConnection:
     - Transaction is committed on successful __exit__.
     - Transaction is rolled back if an exception occurs.
     - Methods require an active context.
-    - Explicit connection_parameters bypass legacy configuration entirely.
+    - Explicit connection_parameters bypass shared configuration entirely.
     """
 
     def __init__(self, autocommit: bool = False, *, connection_parameters=None):
@@ -42,7 +42,7 @@ class DatabaseConnection:
     def __enter__(self) -> "DatabaseConnection":
         parameters = self.connection_parameters
         if parameters is None:
-            # Legacy settings are loaded only for callers using the legacy default.
+            # Shared settings are loaded only for callers using the default.
             from db_utils.config import Config
 
             parameters = {

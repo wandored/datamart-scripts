@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
+from db_utils.config import Config
 from src.toast_employee_duplicates import employee_rows
 from src import toast_r365_employee_review as review
 
@@ -303,6 +304,28 @@ class EmployeeReviewTests(unittest.TestCase):
             self.assertTrue((Path(directory) / "active_employee_exceptions.csv").exists())
         self.assertEqual(employees.call_args.args[2], "1900-01-01")
         rclient.return_value.request.assert_not_called()
+
+    @patch.object(review, "get_configured_restaurants", return_value=[{"toast_guid": "test", "name": "test"}])
+    @patch.object(review.ToastClient, "generate_access_token")
+    @patch.object(review, "R365Client")
+    def test_missing_labor_credentials_are_actionable_without_exposing_values(self, rclient, authenticate, locations):
+        for client_id, secret in ((None, None), ("private-client-id", None),
+                                  (None, "private-client-secret")):
+            with self.subTest(client_id_missing=not client_id, secret_missing=not secret):
+                with (patch.object(Config, "TOAST_LBR_ID", client_id),
+                      patch.object(Config, "TOAST_LBR_SECRET", secret),
+                      tempfile.TemporaryDirectory() as directory,
+                      self.assertLogs(level="ERROR") as logs):
+                    self.assertEqual(review.main(["--output-dir", directory]), 1)
+                    self.assertFalse(list(Path(directory).iterdir()))
+                message = " ".join(logs.output)
+                self.assertIn("LABOR_CLIENT_ID and LABOR_CLIENT_SECRET", message)
+                self.assertIn("/etc/datamart-scripts/datamart_config.json", message)
+                self.assertNotIn("private-client-id", message)
+                self.assertNotIn("private-client-secret", message)
+                self.assertNotIn("HTTP unavailable", message)
+        authenticate.assert_not_called()
+        rclient.assert_not_called()
 
     @patch.object(review, "get_configured_restaurants", side_effect=RuntimeError("private data"))
     def test_failure_does_not_create_partial_reports_or_expose_details(self, locations):

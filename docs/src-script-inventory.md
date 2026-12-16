@@ -18,15 +18,22 @@ and V2 manual updates remain active.
 
 ## Menu items, recipes, and costing
 
-The V2 runner `run_v2_updates.py` calls `update_recipe_csvs.py`, then
-`update_menu_csvs.py`, then `menu-mapping.py`. All three use explicit V2
-configuration; the mapping command inserts new mappings by default and supports
-`--dry-run` for a read-only preview.
+The authoritative manual V2 runner `run_v2_updates.py` calls `update_recipe_csvs.py`,
+`update_menu_csvs.py`, `menu-mapping.py`, optional budgets, and finally
+`refresh_reporting.py`, then the read-only `audit_recipes.py`. All use explicit V2
+configuration. Execution failure stops subsequent steps; `--dry-run` previews
+without database changes.
 
 | Script | Description |
 |---|---|
-| `menu-item-map.py` | Creates restaurant- and concept-aware links between Toast items, R365 menu items, and R365 POS IDs; previews matches before optional writes. |
-| `menu-item-mapping.py` | Older discovery tool that compares Toast names with R365 sales items and prints candidates missing from the existing menu table. |
+| `menu-mapping.py` | Active V2 mapping command, called after CSV imports by `run_v2_updates.py`; exports reviews and prints items missing category 2. |
+| `menu_item_matching.py` | Shared matching, database operations, and reporting functions; connection and target supplied by the V2 command. |
+| `refresh_reporting.py` | Refreshes and analyzes reporting materialized views in explicit dependency order after imports; logs timing/counts and supports an offline dry run. |
+| `audit_recipes.py` | Read-only post-refresh recipe exception summaries and CSV; configuration warnings are advisory, database failures are nonzero. |
+| `update_recipe_csvs.py` | Validates complete V2 recipe/ingredient exports, plans stable UUID relationships, and synchronizes composition in one transaction; dry-run reads V2 without writes. |
+| `recipe_snapshot.py` | Shared exact UUID/name-history resolution, duplicate-preserving snapshot reconciliation, and dependency-safe recipe retirement. |
+| `archive/src/menu-item-map.py` | Archived on 2026-12-11; legacy database command superseded by the V2 workflow. |
+| `archive/src/menu-item-mapping.py` | Archived on 2026-12-10 after consolidation into the mapping commands; historical API-based discovery implementation. |
 | `menu-item-table-update.py` | Imports `MenuItems_R365.csv` into the older menu-items table, adding concept, categories, and sales-account information. |
 | `toast-menu-items.py` | Traverses Toast menus and groups to populate the older `toast_menu_items` table with UUIDs, concepts, and sales categories. |
 | `recipe-table-update.py` | Imports recipe IDs, names, reporting units, and yields from `RecipeItems.csv`. |

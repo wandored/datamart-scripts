@@ -1,4 +1,4 @@
--- Apply once before running python -m src.menu-item-map --write.
+-- Apply to DataMart-V2 once before running python -m src.menu-mapping.
 BEGIN;
 CREATE TABLE IF NOT EXISTS core.menu_item_mapping (
     restaurant_id integer NOT NULL REFERENCES core.restaurants(id),

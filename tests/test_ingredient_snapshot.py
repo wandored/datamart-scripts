@@ -100,7 +100,7 @@ class SnapshotTests(unittest.TestCase):
             run.return_value.returncode = 0
             run_v2_updates.main(['--budget-year', '2026'])
             self.assertEqual([c.args[0][2] for c in run.call_args_list],
-                             [*run_v2_updates.MODULES, 'src.budget-update'])
+                             [*run_v2_updates.MODULES[:-2], 'src.budget-update', *run_v2_updates.MODULES[-2:]])
             run.reset_mock()
             run_v2_updates.main(['--validate-schema'])
             self.assertEqual(run.call_count, 1)

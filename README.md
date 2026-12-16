@@ -26,10 +26,19 @@ Collection of utilities and scripts used to manage and update DataMart tables
 * specialty.txt # list of specialty items to exclude from menu engineering
 
 ## Running scripts
+Shared database and API settings are loaded from
+`/etc/datamart-scripts/datamart_config.json`, with no fallback to
+`.env/pgdb_config.json`. Toast Labor uses `LABOR_CLIENT_ID` and
+`LABOR_CLIENT_SECRET`; the older `TOAST_LBR_ID` and `TOAST_LBR_SECRET` names
+are also supported in that file. Token caches retain their existing paths.
+
 - scripts can be run from the command line using:
 python -m src.<script_name>
 
 ### Manual DataMart-V2 updates
+
+`src.run_v2_updates` is the centralized entry point for manual and CSV-based
+DataMart-V2 updates.
 
 After downloading the weekly R365 exports to `downloads/RecipeItems.csv`,
 `downloads/ingredients.csv`, `downloads/MenuItems.csv`, and `downloads/PosItems.csv`,
@@ -45,13 +54,27 @@ Validate the CSVs offline without database access:
 .venv/bin/python -m src.run_v2_updates --dry-run
 ```
 
-The runner calls `src.update_recipe_csvs`, `src.update_menu_csvs`, then
-`src.menu-mapping`. Each step commits separately; failure stops subsequent steps.
-The runner dry run needs no database access and skips menu mapping. For the
-existing database-backed mapping preview, run `src.menu-mapping --dry-run` separately.
-Use `.venv/bin/python -m src.run_v2_updates --validate-schema` for read-only
-recipe schema and reporting-view checks without CSVs or database writes. To validate only menu/POS
+The runner first calls `src.update_weekly_recipe_costs` to freeze the completed
+fiscal week before definitions change, then `src.update_recipe_csvs`,
+`src.update_menu_csvs`, then
+`src.menu-mapping`, optional `src.budget-update` with `--budget-year YEAR`, and
+`src.refresh_reporting`, followed by the read-only `src.audit_recipes` step.
+Each step commits separately; execution failure stops subsequent steps.
+Weekly snapshot publication is Wednesday-only, immutable and idempotent; recipes
+with missing prices retain NULL full costs and a separate known subtotal.
+Deploy the [weekly costing migration and provenance bootstrap](docs/weekly-recipe-costs.md)
+before adopting this runner. Existing installations encountering slow costing also
+need the [conversion performance migration](docs/weekly-recipe-costs.md#performance-correction-for-existing-installations).
+Costing prints stage timings and defaults to a 300-second SQL statement timeout. Snapshot dry-run calculates against V2 in a read-only
+transaction; midweek previews are estimates. Historical backfills explicitly use
+current recipes at historical prices and never replace a published week.
+Reporting refresh and audit each run once after all imports succeed.
+Recipe and menu CSV dry runs validate offline; the runner skips menu mapping.
+Use `--validate-schema` for read-only recipe schema and reporting-view checks.
+To validate only menu/POS
 exports offline, run `.venv/bin/python -m src.update_menu_csvs --dry-run`.
+Reporting dry runs display planned SQL without configuration or database access.
+Audit dry runs display planned reads without database access or CSV output.
 Run the import modules directly to override input files with `--recipe-items-csv
 PATH`, `--ingredients-csv PATH`, `--menu-items-csv PATH`, or `--pos-items-csv PATH`.
 Default downloads resolve relative to this repository. All exports must use the
@@ -80,15 +103,53 @@ is read-only. Historical weekly cost snapshots and reporting calculations are un
 
 The menu/POS importer validates both exports first, preserves source fields and
 upserts both `r365.menu_items` and `r365.pos_items` by UUID `id` in one transaction.
-Absent rows remain stored. The mapping step then reads V2 Toast, restaurant, menu
-and POS tables and inserts only new unique matches into `core.menu_item_mapping`.
-Existing mappings are preserved. See [mapping rules](docs/menu-item-mapping.md).
+For menu items, each nonempty **complete active-item export** sets present UUIDs
+to `is_active = true` and missing UUIDs to `false`; reappearing UUIDs reactivate.
+Historical rows and mappings remain stored. Empty menu exports skip status
+reconciliation, and absent POS rows remain stored unchanged. The mapping step then
+reads V2 Toast, restaurant, menu and POS tables and inserts only new unique matches
+into `core.menu_item_mapping`.
+Existing mappings are preserved. Its stdout missing-category-2 list includes only
+active menu items. See [mapping rules](docs/menu-item-mapping.md).
+
+Recursive recipe components are materialized in `r365.mv_recipe_components`
+for reporting performance. Aggregated recipe quantities are materialized in
+`r365.mv_recipe_item_quantities` and depend on those components. After successful
+manual imports, reporting refreshes and analyzes the components first, then the
+item quantities, before the recipe audit runs. Each view logs start, completion,
+elapsed time, and row count. No concurrent refresh is used because
+the required unique index has not been established. Both views must already exist
+and the V2 database role must have refresh, analyze, and read permissions.
+
+To refresh reporting independently or inspect the planned operations:
+
+```sh
+.venv/bin/python -m src.refresh_reporting
+.venv/bin/python -m src.refresh_reporting --dry-run
+```
+
+See [reporting refresh](docs/reporting-refresh.md) for transaction and failure behavior.
+
+The final [recipe audit](docs/recipe-audit.md) reads the reporting calculation
+exception view and materialized item conversion flags, avoiding dynamic quantity
+calculations. It checks missing IDs, invalid yields,
+unresolved definitions, missing components, and active menu recipe assignments.
+It prints distinct affected recipe/component counts and grouped R365 configuration
+issues, with the complete report in `output/v2_recipe_exceptions.csv`. Configuration
+issues are advisory and do not fail the manual run; database execution errors do.
+No recipes or conversion factors are automatically corrected.
+
+Before importing or mapping on an existing V2 installation, apply
+[`r365_menu_items_active_migration.sql`](db_utils/schema/r365_menu_items_active_migration.sql)
+to add `r365.menu_items.is_active`. Existing rows start active; the next nonempty
+menu import reconciles their status. Use a full export without location/category
+filters: omission is treated as inactivity, not proof of archival in R365.
 
 Tables and their conflict constraints must already exist. Reference definitions are
 [r365_recipes.sql](db_utils/schema/r365_recipes.sql),
 [r365_pos_menu_items.sql](db_utils/schema/r365_pos_menu_items.sql), and
 [core_menu_item_mapping.sql](db_utils/schema/core_menu_item_mapping.sql).
-The commands do not create or alter tables. V2 must already contain
+The commands do not create or alter permanent tables. V2 must already contain
 `toast.menu_items` and `core.restaurants` with the restaurant links and concepts.
 Legacy commands, including `src.run_all_updates`, remain active.
 
@@ -250,7 +311,12 @@ from a later export are retained. Existing public reporting tables are unaffecte
 CSV retrieval/normalization lives in `db_utils/r365_csv_importers.py`, separate
 from `sync_csv_tables`, so future API loaders can supply the same normalized frames.
 
-### R365 recipe and ingredient CSV imports
+### R365 recipe and ingredient CSV imports (archived workflow)
+
+The following describes the archived ingestion implementation. For current V2
+updates use `src.run_v2_updates` and the
+[UUID snapshot workflow](docs/recipe-snapshot-sync.md); do not use the legacy
+text-key import against the migrated V2 ingredient schema.
 
 Use the manual V2 commands above and the
 [recipe CSV refresh guide](docs/recipe-csv-refresh.md). Archived API CSV writers
@@ -286,7 +352,7 @@ For example, `ORDER BY modified_on DESC NULLS LAST` sorts chronologically.
 
 For concept-aware links between Toast and R365 menu IDs, see
 [menu-item mapping](docs/menu-item-mapping.md). Preview with
-`.venv/bin/python -m src.menu-item-map`; use `--write` after applying its schema
+`.venv/bin/python -m src.menu-mapping --dry-run`; omit `--dry-run` after applying its schema
 to insert unique matches while preserving existing mappings.
 
 Bulk uses the documented business-date filters for
@@ -505,7 +571,7 @@ never point it at an existing database.
 | **item-conversion-update.py**      | Normalizes and uploads `PurchaseItems.csv` data to the `item_conversion` table.                                       |
 | **menu-engineering-online.py**     | Imports sales mix data and exports menu engineering results for online view.                                          |
 | **menu-engineering.py**            | Performs menu engineering analysis on R365/Toast data and outputs an Excel report.                                    |
-| **menu-item-mapping.py**           | Checks for unmapped menu items in R365 vs Toast POS.                                                                  |
+| **menu-mapping.py**                | Maps Toast/R365 IDs in V2 and prints items missing category 2; run **run_v2_updates.py** to import CSVs first.          |
 | **odata-table-update.py**          | Updates static/small tables that rarely change.                                                                       |
 | **receiving-by-purchased-item.py** | Tracks purchases and vendor totals for selected items.                                                                |
 | **recipe-ingredient-update.py**    | Processes recipe ingredient data and updates PostgreSQL with cost and recipe relationships.                           |

@@ -28,9 +28,10 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/item-conversion-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering-online.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/menu-engineering.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/menu-item-map.py` | Copied; active | `src.menu-mapping` reuses matching/source-read/insert-only functions with an explicit V2 connection; legacy command remains active. |
-| `src/menu-mapping.py` | New; active | V2 mapping after menu/POS imports in `src.run_v2_updates`; default inserts, `--dry-run` previews using read-only V2 access. |
-| `src/menu-item-mapping.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/menu-item-map.py` | Archived | User authorized archival on 2026-12-11; preserved at `archive/src/menu-item-map.py`. Shared functions moved to `src/menu_item_matching.py`; use the V2 runner for imports, mapping, and stdout review. |
+| `src/menu_item_matching.py` | Reviewed; active shared utility | Extracted unchanged matching/source-read/insert/report functions from the legacy command on 2026-12-11. No CLI or default database connection; V2 target remains explicit in the caller. |
+| `src/menu-mapping.py` | Reviewed; active | V2 mapping after menu/POS imports in `src.run_v2_updates`; default inserts, `--dry-run` previews using read-only V2 access. Reuses the consolidated recipe/category setup report. |
+| `src/menu-item-mapping.py` | Archived | User authorized consolidation and archival on 2026-12-10. Preserved at `archive/src/menu-item-mapping.py`; setup review now runs with `src.menu-mapping` (V2), using imported tables instead of daily API scans. |
 | `src/menu-item-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/odata-table-update.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/profit_and_loss_store_report.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -71,7 +72,9 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/recipe-ingredients-flat.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/recipe-table-update.py` | Copied; active | `src.update_recipe_csvs` → `r365.recipe_items`; legacy reporting consumers still need review. |
 | `src/run_all_updates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/run_v2_updates.py` | New; active | DataMart-V2 manual update support. |
+| `src/run_v2_updates.py` | Reviewed; active | Authoritative manual V2 runner; recipe/menu imports, mappings, optional budgets, reporting refresh, then read-only recipe audit. Stops on the first execution failure and propagates dry-run to every step; audit configuration warnings do not fail the run. |
+| `src/audit_recipes.py` | New; active read-only V2 | Queries the reporting calculation exception view, materialized item conversion flags, source definition flags and active menu recipe assignments. Consolidated stdout/CSV reports, exact global UUID/path counts, advisory configuration warnings, nonzero execution errors, and offline dry-run. Registered after refresh. |
+| `src/refresh_reporting.py` | New; active | Explicit V2-only reporting materialized view refresh, `r365.mv_recipe_components` then dependent `r365.mv_recipe_item_quantities`, each followed by ANALYZE and row count. Ordered view collection, transactional rollback, timing logs, nonzero failure status and offline dry-run. Runs after optional budgets and before the read-only audit. |
 | `src/stockcount_category_totals.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/suggested_gratuity.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/suggested_gratuity_toast.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
@@ -83,7 +86,7 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/toast_employee_duplicates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_payments.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_product_mix.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
-| `src/toast_r365_employee_review.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/toast_r365_employee_review.py` | Reviewed; active | Read-only Toast/R365 reconciliation with local CSV output; restaurant scope and API credentials use shared `/etc/datamart-scripts/datamart_config.json` configuration. Requires explicit Toast Labor credentials; missing settings now produce an actionable error. No database writes or archival. |
 | `src/toast_sync/__init__.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/toast_sync/configuration.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/configuration.py`; ingestion now belongs to datamart-ingestion. |
 | `src/toast_sync/dates.py` | Archived | User authorized legacy toast/r365 test-writer archival on 2026-12-08; retained at `archive/src/toast_sync/dates.py`; ingestion now belongs to datamart-ingestion. |
@@ -98,6 +101,7 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/update_recipe_csvs.py` | Reconciled; active | V2 recipe upsert and transactional ingredient snapshot refresh; offline dry run and read-only schema validation. No production import/DDL executed during reconciliation. |
 | `src/ingredient_snapshot.py`, `src/recipe_schema.py` | New; active helpers | Exact identity resolution, stable line matching, duplicate preservation, staging, reduction safeguards and production/view compatibility checks. |
 | `src/update_menu_csvs.py` | New; active | Validates MenuItems.csv and PosItems.csv before upserting both V2 source tables in one transaction; registered before mapping in the manual runner. |
+| `src/recipe_snapshot.py` | Retained historical implementation; not used by the manual runner | Pure UUID/alias resolution and multiset planning, dependency checks, transactional ingredient staging/application, and durable exact-name history. Never writes API-managed purchase items. |
 | `src/upload_csv_to_db.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/weekly-item-base-cost.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 
@@ -113,3 +117,26 @@ identity-rule history; its unrelated reporting/costing changes were not imported
 No V1 writers were changed or archived. Recipe masters absent from exports stay
 unchanged; historical weekly cost snapshots and all five reporting views remain
 untouched. See [verification queries](../db_utils/schema/r365_recipe_post_import_verify.sql).
+
+## Weekly V2 costing (2026-12-14)
+
+`src.update_weekly_recipe_costs` is a new DataMart-V2-only manual writer, pending
+operator deployment of `reporting_weekly_costs_migration.sql`. It runs before
+recipe/menu imports in `src.run_v2_updates`. `src.weekly_cost_source` adds shared
+provenance to the existing reporting refresh transaction. No V1 scripts are
+converted, removed, or archived by this change. See
+[weekly costing deployment, validation and backfill policy](weekly-recipe-costs.md).
+
+
+The weekly costing performance correction adds the reviewed, manual V2-only
+`r365_convert_uom_fast_paths_migration.sql`. It retains the existing conversion
+rules while avoiding equivalence lookups for same-unit/same-measure conversions.
+Existing weekly installations apply only that additional migration and refresh
+reporting afterward. The costing CLI now reports stages, bounds SQL statement
+duration and rolls back cleanly on cancellation. No production migration was run
+by development.
+
+- Weekly recipe costs: added explicit DataMart-V2 `--correct` mode with six-day
+  calendar deadline, historical composition reuse and atomic correction audit.
+  Existing writer/connection target retained. Incremental migration and acceptance
+  SQL are documented in `weekly-recipe-costs.md`; no production writes performed.

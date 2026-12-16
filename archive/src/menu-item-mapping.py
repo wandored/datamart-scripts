@@ -84,11 +84,13 @@ def get_toast_menu_item_list():
     locations = client.get_restaurants()
 
     # collect all menu guids for each location guid
-    toast_menu_items = pd.DataFrame()
+    toast_menu_items = pd.DataFrame(columns=["guid", "name"])
     for location_guid in locations:
         url = "/config/v2/menuItems/"
         response = client.get_response_data(url, location_guid)
         location_menu_items = pd.DataFrame(response)
+        if location_menu_items.empty:
+            continue
         location_menu_items = location_menu_items[["guid", "name"]]
         location_menu_items.to_csv("./output/toast_menu_items.csv", index=False)
 
@@ -123,6 +125,11 @@ def get_r365_menu_item_list(current_menu_items, locations, business_date):
                             "name": pos_item["name"],
                         }
                     )
+
+    if not rows:
+        return pd.DataFrame(
+            columns=["category1", "category2", "category3", "name", "concept"]
+        )
 
     r365_items = (
         pd.DataFrame(rows).drop_duplicates().sort_values("name").reset_index(drop=True)
@@ -211,7 +218,6 @@ def main():
         db.execute("SELECT menu_item_id, menu_item FROM menu_items")
         current_menu_items = pd.DataFrame(db.fetchall(), columns=["id", "name"])
 
-    new_menu_items = pd.DataFrame()
     menu_item_frames = []
     current_date = start_date
 
@@ -221,10 +227,23 @@ def main():
         r365_menu_items_api = get_r365_menu_item_list(
             current_menu_items, locations, business_date
         )
-        toast_menu_items_api = get_toast_menu_item_list()
-
-        menu_item_frames.append(clean_data(toast_menu_items_api, r365_menu_items_api))
         current_date += timedelta(days=1)
+        if r365_menu_items_api.empty:
+            print(f"No new R365 menu items for {business_date}; skipping.")
+            continue
+
+        toast_menu_items_api = get_toast_menu_item_list()
+        if toast_menu_items_api.empty:
+            print(f"No Toast menu items available for {business_date}; skipping.")
+            continue
+
+        candidates = clean_data(toast_menu_items_api, r365_menu_items_api)
+        if not candidates.empty:
+            menu_item_frames.append(candidates)
+
+    if not menu_item_frames:
+        print("No new menu items found for the requested date range.")
+        return
 
     new_menu_items = pd.concat(menu_item_frames, ignore_index=True)
 

@@ -17,3 +17,7 @@ Acceptance checks
 1. Compare current table counts, run IDs and as_of_date after --recipe-update. Each table should have one matching batch. Confirm weekly counts did not change.
 2. Test --menu-item independently and check the missing category report and mapping rows.
 3. On a test database run a backfill, inspect timings and reconcile recipe lines. Retry and verify zero duplicate publications. Verify rollback on a forced failure. No live database performance claim is made.
+
+## Restaurant scope
+
+Current and new weekly runs cost each distinct explicitly assigned recipe per restaurant using core.menu_item_mapping and r365.menu_items. Retained assignments remain eligible even without sales. Nested purchased ingredients come from the existing expansion. All mapping rows remain available for reporting. Retain additional local purchase and count observations for price comparisons. Backfills use current mappings as estimates. Previously published snapshots stay unchanged. Compare recipe counts and staged line counts before and after deployment. A restaurant without assignments has no recipe lines.

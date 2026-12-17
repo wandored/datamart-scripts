@@ -16,7 +16,7 @@ from db_utils.dbconnect import DatabaseConnection
 from db_utils.v2_config import ConfigurationError, load_database_parameters
 from src.weekly_cost_source import LOCK_KEY, SOURCE_SQL, SQL_ROOT
 
-CALCULATION_VERSION = 'weekly-cost-v1'
+CALCULATION_VERSION = 'weekly-cost-v2-scoped'
 DEFAULT_STATEMENT_TIMEOUT_SECONDS = 300
 FROZEN = 'FROZEN_WEEKLY_SNAPSHOT'
 ESTIMATE = 'CURRENT_RECIPE_HISTORICAL_PRICES'

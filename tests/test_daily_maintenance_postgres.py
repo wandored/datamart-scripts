@@ -16,7 +16,7 @@ from psycopg2 import sql
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.r365_csv_importers import MENU_ITEM_COLUMNS, POS_ITEM_COLUMNS
-from src import update_menu_csvs
+from src import menu_item_matching, update_menu_csvs
 
 mapping = importlib.import_module('src.menu-mapping')
 
@@ -51,7 +51,10 @@ class DailyMappingPostgresTests(unittest.TestCase):
                   (1,'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','Steakhouse',true),
                   (2,'00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000012','Steakhouse',true);
                 INSERT INTO toast.menu_items VALUES
-                  ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000099','Old item',now()-interval '15 days');
+                  ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000100',
+                   'The BT Chocolate Icebox Pie',now()-interval '15 days'),
+                  ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000100',
+                   'The BT Chocolate Icebox Pie',now()-interval '15 days');
                 INSERT INTO toast.selections SELECT
                   restaurant.toast_guid,'00000000-0000-0000-0000-000000000100',
                   'The BT Chocolate Icebox Pie',NULL,false,true
@@ -81,7 +84,7 @@ class DailyMappingPostgresTests(unittest.TestCase):
         return mapping.update_mapping(self.directory / 'mapping.csv',
                                       items_report_path=self.directory / 'items.csv')
 
-    def test_sales_supplement_persistent_exception_repeat_import_and_category_correction(self):
+    def test_catalog_exception_persists_through_repeat_import_and_category_correction(self):
         first = update_menu_csvs.update_menu_csvs(self.menu_path, self.pos_path)
         self.assertEqual(first['Menu records inserted'], 1)
         first = self.reconcile()
@@ -117,11 +120,21 @@ class DailyMappingPostgresTests(unittest.TestCase):
             db.execute('SELECT category_2,is_active FROM r365.menu_items')
             self.assertEqual(tuple(db.fetchone()), (None, True))
 
-    def test_modifier_void_and_noncurrent_sales_do_not_become_menu_identities(self):
-        update_menu_csvs.update_menu_csvs(self.menu_path, self.pos_path)
+    def test_sales_only_items_are_ignored_even_with_historical_sales(self):
         with DatabaseConnection(connection_parameters=self.params) as db:
-            for assignment in ('parent_selection_id=item_id', 'voided=true', 'is_current=false'):
-                db.execute('UPDATE toast.selections SET ' + assignment)
-        result = self.reconcile()
-        self.assertEqual(result.findings[0].rows, [])
-        self.assertEqual(result.metrics['Mappings inserted'], 0)
+            db.execute('''
+                INSERT INTO toast.selections
+                    (restaurant_id, item_id, display_name, parent_selection_id, voided, is_current)
+                VALUES
+                    (%s, %s, 'Cheese Mash', NULL, false, true),
+                    (%s, %s, 'Rentals', NULL, false, true),
+                    (%s, %s, 'Other historical item', NULL, false, true)
+            ''', (UUID(int=1), UUID('9260100e-4e39-45e4-9ede-38c3f3405caf'),
+                  UUID(int=1), UUID('3b140b5b-e564-4ae4-b67f-c96e5a956426'),
+                  UUID(int=1), UUID(int=101)))
+            toast_items, _, _, _, _ = menu_item_matching.read_sources(db)
+        names = {row['toast_name'] for row in toast_items}
+        self.assertIn('The BT Chocolate Icebox Pie', names)
+        self.assertNotIn('Other historical item', names)
+        self.assertNotIn('Cheese Mash', names)
+        self.assertNotIn('Rentals', names)

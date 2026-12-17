@@ -113,7 +113,7 @@ def run_modules(specs, options, execute=None):
 def render_results(specs, results, elapsed):
     print('\n' + '=' * 70)
     reports = {report.key: (report, results.get(spec.identifier))
-               for spec in REGISTRY for report in spec.reports}
+               for spec in specs for report in spec.reports}
     for spec in specs:
         for report in spec.reports:
             reports[report.key] = (report, results.get(spec.identifier))
@@ -154,6 +154,33 @@ def render_results(specs, results, elapsed):
     return int(any(r.status == 'FAILED' or r.errors for r in results.values()))
 
 
+def workflow(args, specs):
+    """Named workflows use only their own prerequisites."""
+    from src.maintenance_registry import ModuleSpec
+    by_id = {s.identifier: s for s in specs}
+    selected = []
+    guard = ()
+    if args.freeze:
+        selected.append(by_id['weekly-recipe-costs'])
+        guard = ('weekly-recipe-costs',)
+    inputs = []
+    if args.recipe_update:
+        inputs.append('update-recipe-csvs')
+    if args.menu_item:
+        inputs.extend(('update-menu-csvs', 'menu-mapping'))
+    for key in inputs:
+        deps = guard + (('update-menu-csvs',) if key == 'menu-mapping' else ())
+        selected.append(replace(by_id[key], dependencies=deps))
+    if inputs:
+        selected.append(replace(by_id['refresh-reporting'], dependencies=tuple(inputs)))
+    if args.recipe_update:
+        selected.append(ModuleSpec('current-costs', 'Current costs',
+                                   'src.update_current_costs', 65,
+                                   dependencies=('refresh-reporting',)))
+        selected.append(by_id['audit-recipes'])
+    return selected
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -165,7 +192,16 @@ def main(argv=None):
     parser.add_argument('--skip', default='', help='Comma-separated module IDs')
     parser.add_argument('--list-modules', action='store_true')
     parser.add_argument('--verbose', action='store_true')
+    parser.add_argument('--menu-item', '--meuu-item', action='store_true',
+                        help='Import menu/POS CSVs, review and update mappings, refresh reporting')
+    parser.add_argument('--recipe-update', action='store_true',
+                        help='Import recipes and ingredients, refresh, calculate current costs and audit')
+    parser.add_argument('--freeze', action='store_true',
+                        help='Publish latest eligible closed week before any selected imports')
     args = parser.parse_args(argv)
+    named = args.menu_item or args.recipe_update or args.freeze
+    if named and (args.only or args.skip or args.validate_schema or args.budget_year or args.list_modules):
+        parser.error('Run named workflows separately from registry selection, schema or budget flags')
     if args.list_modules:
         for spec in sorted(REGISTRY, key=lambda s: s.order):
             print(f'{spec.identifier}: {spec.display_name}; order={spec.order}; '
@@ -177,6 +213,8 @@ def main(argv=None):
                                budget_year=args.budget_year, validate_schema=args.validate_schema)
     except ValueError as error:
         parser.error(str(error))
+    if named:
+        specs = workflow(args, specs)
     options = RunOptions(args.dry_run, args.validate_schema, args.allow_large_reduction,
                          args.budget_year, args.verbose)
     started = perf_counter()
@@ -195,7 +233,10 @@ def main(argv=None):
         except KeyboardInterrupt:
             print('Canceled. Earlier module transactions remain committed; report incomplete.')
             return 130
-        return render_results(specs, results, perf_counter() - started)
+        status = render_results(specs, results, perf_counter() - started)
+        if args.freeze and results['weekly-recipe-costs'].status == 'SKIPPED':
+            return 1
+        return status
 
 
 if __name__ == '__main__':

@@ -132,6 +132,27 @@ def stage_publication(db):
     return staged, stages
 
 
+def publish_recipe_lines(db, statement):
+    """Bound each FK-heavy statement without committing any partial week."""
+    stage = 'pg_temp.stage_weekly_recipe_ingredient_cost'
+    timed_execute(db, 'Index staged lines',
+                  f'CREATE INDEX ON {stage} (restaurant_id, recipe_id, line_number)')
+    db.execute(f'ANALYZE {stage}')
+    db.execute(f'''SELECT restaurant_id, count(*) AS expected
+                   FROM {stage} GROUP BY restaurant_id ORDER BY restaurant_id''')
+    batches = db.fetchall()
+    if not batches:
+        raise ValueError('No staged recipe lines; publication refused')
+    for number, batch in enumerate(batches, 1):
+        store, expected = batch['restaurant_id'], batch['expected']
+        label = (f'Publish weekly_recipe_ingredient_cost {number}/{len(batches)} '
+                 f'restaurant={store} rows={expected}')
+        timed_execute(db, label, statement + ' WHERE restaurant_id = %s'
+                      ' ORDER BY recipe_id, line_number', (store,))
+        if db.cur.rowcount != expected:
+            raise ValueError(f'{label}: inserted row count mismatch')
+
+
 def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, backfill=False, now=None,
                  statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS):
     if restaurant_id is not None and not dry_run:
@@ -194,7 +215,10 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
                 raise ValueError('No eligible restaurants or recipes; publication refused')
             if not dry_run:
                 for table, statement in stages:
-                    timed_execute(db, 'Publish ' + table, statement)
+                    if table == 'weekly_recipe_ingredient_cost':
+                        publish_recipe_lines(db, statement)
+                    else:
+                        timed_execute(db, 'Publish ' + table, statement)
                 db.execute('''UPDATE reporting.weekly_cost_runs SET execution_status='PUBLISHED',
                   completed_at=clock_timestamp(), restaurants_processed=%(restaurants_processed)s,
                   ingredient_records=%(ingredient_records)s, recipe_records=%(recipe_records)s,
@@ -380,7 +404,7 @@ def main(argv=None):
     except (ConnectionError, psycopg2.Error, OSError) as error:
         if getattr(error, 'pgcode', None) == '57014':
             print('Weekly cost statement timed out or was canceled. See the last reported stage; '
-                  'check the conversion performance migration before increasing the timeout.', file=sys.stderr)
+                  'check blocking and the last stage before retrying.', file=sys.stderr)
         print(f'Weekly cost processing failed ({type(error).__name__}, '
               f'SQLSTATE {getattr(error, "pgcode", None) or "unavailable"}). '
               'No partial week published; verify V2 migration, privileges and source refresh.', file=sys.stderr)

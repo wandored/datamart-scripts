@@ -3,10 +3,10 @@
 `src.run_v2_updates` is the authoritative entry point for manual and CSV-based V2
 updates. It runs recipe imports, menu/POS imports, menu mappings, optional budgets
 (`--budget-year YEAR`), then `src.refresh_reporting` and the read-only
-[`src.audit_recipes`](recipe-audit.md) exactly once each. Any preceding
-failure prevents refresh. A failed refresh of either view makes the runner return
+[`src.audit_recipes`](recipe-audit.md) exactly once each. Failed or unselected required recipe/menu/mapping/budget steps prevent refresh;
+weekly costing failure does not. A failed refresh of either view makes the runner return
 nonzero and prevents the audit.
-Menu mapping notifications are unchanged. No ingestion schedules are modified.
+Menu mapping findings remain available independently; see [daily utility](daily-manual-updates.md). No ingestion schedules are modified.
 
 Recursive recipe components are materialized in `r365.mv_recipe_components` so
 reporting queries can read the expanded components without repeating recursive

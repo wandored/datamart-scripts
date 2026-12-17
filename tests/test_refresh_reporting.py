@@ -91,21 +91,22 @@ class ReportingRefreshTests(unittest.TestCase):
                 self.connection.commit.assert_not_called()
 
     def test_second_view_failure_prevents_audit_in_runner(self):
+        from src.maintenance_results import ModuleResult, RunOptions
         self.cursor.execute.side_effect = [None] * 3 + [psycopg2.ProgrammingError('synthetic')]
-
-        def run_module(command, **kwargs):
-            status = refresh_reporting.main([]) if command[2] == 'src.refresh_reporting' else 0
-            return Mock(returncode=status)
-
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
-                self.assertLogs(refresh_reporting.logger, level='INFO') as logs, \
-                patch.object(run_v2_updates.subprocess, 'run', side_effect=run_module) as run:
-            self.assertEqual(run_v2_updates.main([]), 1)
-        self.assertEqual(run.call_args.args[0][2], 'src.refresh_reporting')
-        self.assertNotIn('src.audit_recipes', [call.args[0][2] for call in run.call_args_list])
+        executed = []
+        def execute(spec, options):
+            executed.append(spec.identifier)
+            if spec.identifier == 'refresh-reporting':
+                return run_v2_updates.execute_module(spec, options)
+            return ModuleResult(spec.identifier)
+        with redirect_stdout(io.StringIO()):
+            specs = run_v2_updates.select_modules(run_v2_updates.REGISTRY)
+            results = run_v2_updates.run_modules(specs, RunOptions(), execute)
+        self.assertEqual(results['refresh-reporting'].status, 'FAILED')
+        self.assertEqual(results['audit-recipes'].status, 'SKIPPED')
+        self.assertNotIn('audit-recipes', executed)
         self.connection.rollback.assert_called_once()
         self.connection.commit.assert_not_called()
-        self.assertFalse(any('Refresh complete' in line for line in logs.output))
 
     def test_cli_reports_database_failure_with_nonzero_status_without_private_details(self):
         self.cursor.execute.side_effect = psycopg2.ProgrammingError('private source value')
@@ -144,50 +145,7 @@ class ReportingRefreshTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class ReportingRunnerTests(unittest.TestCase):
-    def setUp(self):
-        self.enterContext(redirect_stdout(io.StringIO()))
-        self.enterContext(redirect_stderr(io.StringIO()))
-
-    def test_refresh_then_audit_run_once_after_imports_with_and_without_budget(self):
-        for args in ([], ['--budget-year', '2026'], ['--budget-year', '2026', '--dry-run']):
-            with self.subTest(args=args), patch.object(
-                    run_v2_updates.subprocess, 'run', return_value=Mock(returncode=0)) as run:
-                self.assertEqual(run_v2_updates.main(args), 0)
-                modules = [call.args[0][2] for call in run.call_args_list]
-                self.assertEqual(modules[-2:], ['src.refresh_reporting', 'src.audit_recipes'])
-                self.assertEqual(modules.count('src.refresh_reporting'), 1)
-                self.assertEqual(modules.count('src.audit_recipes'), 1)
-                if '--budget-year' in args:
-                    self.assertEqual(modules[-3], 'src.budget-update')
-                    self.assertEqual(run.call_args_list[-3].args[0][3:7],
-                                     ['--target', 'v2', '--year', '2026'])
-                self.assertTrue(all(('--dry-run' in call.args[0]) == ('--dry-run' in args)
-                                    for call in run.call_args_list))
-
-    def test_each_preceding_failure_prevents_refresh_including_budget(self):
-        for args, prior_steps in (([], 4), (['--budget-year', '2026'], 5)):
-            for failed_step in range(prior_steps):
-                with self.subTest(args=args, failed_step=failed_step), patch.object(
-                        run_v2_updates.subprocess, 'run', side_effect=
-                        [Mock(returncode=0)] * failed_step + [Mock(returncode=1)]) as run:
-                    self.assertEqual(run_v2_updates.main(args), 1)
-                    self.assertEqual(run.call_count, failed_step + 1)
-                    self.assertNotIn('src.refresh_reporting',
-                                     [call.args[0][2] for call in run.call_args_list])
-
-    def test_failed_refresh_makes_runner_fail(self):
-        with patch.object(run_v2_updates.subprocess, 'run', side_effect=
-                          [Mock(returncode=0)] * 4 + [Mock(returncode=1)]) as run:
-            self.assertEqual(run_v2_updates.main([]), 1)
-        self.assertEqual(run.call_args.args[0][2], 'src.refresh_reporting')
-        self.assertNotIn('src.audit_recipes', [call.args[0][2] for call in run.call_args_list])
-
-    def test_audit_execution_failure_makes_runner_fail(self):
-        with patch.object(run_v2_updates.subprocess, 'run', side_effect=
-                          [Mock(returncode=0)] * 5 + [Mock(returncode=1)]) as run:
-            self.assertEqual(run_v2_updates.main([]), 1)
-        self.assertEqual(run.call_args.args[0][2], 'src.audit_recipes')
+# Registry/failure propagation acceptance tests live in test_daily_maintenance.py.
 
 
 if __name__ == '__main__':

@@ -17,6 +17,7 @@ ITEM_REVIEW_COLUMNS = (
     'restaurant_id', 'toast_restaurant_id', 'toast_menu_item_id', 'toast_name',
     'concept', 'r365_menu_item_id', 'r365_name', 'is_active', 'recipe_id', 'is_recipe_assigned',
     'category_1', 'category_2', 'category_3', 'missing_fields',
+    'r365_pos_item_ids', 'r365_pos_item_names',
 )
 SPECIALTY_PATH = Path(__file__).resolve().parents[1] / 'specialty.txt'
 EXCLUDED_PREFIXES = ('No ', 'Seat ', '& ', 'Splash ')
@@ -73,13 +74,20 @@ def build_item_review(toast_items, menu_items, specialty_names):
     ))
 
 
-def write_review_reports(report_path, items_report_path, report, toast_items, menus):
+def write_review_reports(report_path, items_report_path, report, toast_items, menus, positions=()):
     """Export both reviews before any inserts; a file error prevents writes."""
     report_path, items_report_path = Path(report_path), Path(items_report_path)
     if report_path.resolve() == items_report_path.resolve():
         raise ValueError('--report and --items-report must use different paths')
     specialty_names = SPECIALTY_PATH.read_text(encoding='utf-8').splitlines()
     items = build_item_review(toast_items, menus, specialty_names)
+    pos_by_menu = defaultdict(list)
+    for pos in positions:
+        pos_by_menu[normalize_name(pos['menu_item'])].append(pos)
+    for item in items:
+        candidates = pos_by_menu[normalize_name(item['r365_name'])]
+        item['r365_pos_item_ids'] = '|'.join(str(p['pos_item_id']) for p in candidates)
+        item['r365_pos_item_names'] = '|'.join(p.get('pos_item_name') or '' for p in candidates)
     for path, columns, rows in (
         (report_path, REPORT_COLUMNS, report),
         (items_report_path, ITEM_REVIEW_COLUMNS, items),
@@ -173,13 +181,30 @@ def read_sources(db):
         LEFT JOIN core.restaurants AS restaurant ON restaurant.toast_guid = item.restaurant_id
         ORDER BY item.restaurant_id, item.id, restaurant.id
     ''')
-    toast_items = db.fetchall()
+    toast_items = list(db.fetchall())
+    # Configuration ingestion may lag behind sales. Use real item GUIDs, never
+    # selection GUIDs, and exclude modifiers and voids. No date window: unresolved
+    # items must remain visible even after they stop selling.
+    db.execute('''
+        SELECT DISTINCT restaurant.id AS restaurant_id, sale.restaurant_id AS toast_restaurant_id,
+               sale.item_id AS toast_menu_item_id, sale.display_name AS toast_name,
+               restaurant.concept, restaurant.r365_guid
+        FROM toast.selections sale
+        JOIN core.restaurants restaurant ON restaurant.toast_guid = sale.restaurant_id
+        WHERE sale.parent_selection_id IS NULL AND sale.item_id IS NOT NULL
+          AND sale.is_current AND NOT COALESCE(sale.voided, FALSE)
+          AND NULLIF(BTRIM(sale.display_name), '') IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM toast.menu_items item
+                          WHERE item.restaurant_id = sale.restaurant_id AND item.id = sale.item_id)
+        ORDER BY toast_restaurant_id, toast_menu_item_id, toast_name, restaurant_id
+    ''')
+    toast_items.extend(db.fetchall())
     db.execute('''
         SELECT id, name, is_active, recipe_id, is_recipe_assigned, category_1, category_2, category_3
         FROM r365.menu_items ORDER BY id
     ''')
     menus = db.fetchall()
-    db.execute('SELECT pos_item_id, menu_item FROM r365.pos_items ORDER BY pos_item_id')
+    db.execute('SELECT pos_item_id, pos_item_name, menu_item FROM r365.pos_items ORDER BY pos_item_id')
     positions = db.fetchall()
     db.execute("SELECT to_regclass('core.menu_item_mapping') AS mapping_table")
     exists = db.fetchone()['mapping_table'] is not None
@@ -208,3 +233,65 @@ def write_mappings(db, rows):
         ''', [(*row, 'concept_name') for row in rows[start:start + 500]], page_size=500)
         inserted += len(db.fetchall())
     return inserted
+
+
+def source_warnings(db):
+    """Freshness is observable, not assumed from a successful query."""
+    db.execute("""
+        SELECT restaurant.id, MAX(item.last_synced_at) AS synced_at,
+               MAX(item.last_synced_at) < CURRENT_TIMESTAMP - INTERVAL '2 days' AS stale
+        FROM core.restaurants restaurant
+        LEFT JOIN toast.menu_items item ON item.restaurant_id = restaurant.toast_guid
+        WHERE restaurant.active AND restaurant.toast_guid IS NOT NULL
+        GROUP BY restaurant.id
+    """)
+    stale = [row for row in db.fetchall() if row['synced_at'] is None or row['stale']]
+    if stale:
+        return [f'Toast catalog is missing or over two days old at {len(stale)} active restaurants. '
+                'Sales supplement sold items only; refresh upstream Toast configuration ingestion '
+                'to discover unsold new items and catalog renames.']
+    return []
+
+
+def mapping_result(toast_items, menus, positions, report, item_review, inserted, *, dry_run=False,
+                   warnings=()):
+    """Separate actionable category work from recipe and identity diagnostics."""
+    from dataclasses import replace
+    from src.maintenance_registry import MENU_REPORT
+    from src.maintenance_results import ModuleResult
+
+    status_by_key = {(r['restaurant_id'], r['toast_menu_item_id']): r for r in report}
+    groups = {}
+    for item in item_review:
+        if not item.get('is_active', True) or normalize_name(item['category_2']):
+            continue
+        status = status_by_key[(item['restaurant_id'], item['toast_menu_item_id'])]
+        if 'ambiguous' in status['status'] or 'conflict' in status['status']:
+            continue
+        # Deduplicate restaurant copies while retaining distinct R365 targets and Toast names.
+        key = (item['r365_menu_item_id'], normalize_name(item['toast_name']))
+        groups.setdefault(key, item)
+    rows = [(r['toast_name'], r['r365_name'], 'MISSING') for r in groups.values()]
+    counts = Counter(row['status'] for row in report)
+    categorized_no_recipe = {r['r365_menu_item_id'] for r in item_review
+                              if normalize_name(r['category_2']) and not r['recipe_id']
+                              and r.get('is_active', True)}
+    findings = replace(MENU_REPORT, rows=rows, notes=[
+        f'Toast items matched to R365 without Category 2: {len(rows):,}',
+        'Full Toast/R365 identifiers and restaurant details are in the setup CSV.',
+        *['WARNING: ' + warning for warning in warnings],
+    ])
+    if warnings and not rows:
+        findings.empty_message = ('No Category 2 exceptions found in available data; '
+                                  'catalog coverage is incomplete. See warnings.')
+    return ModuleResult('menu-mapping', 'WARNING' if warnings else 'SUCCESS', metrics={
+        'Toast identities inspected': len(toast_items),
+        'Mappings inserted': inserted,
+        'Mappings updated': 0,
+        'Mappings unchanged': counts['existing_unchanged'],
+        'New mapping candidates (preview)' if dry_run else 'Unique mapping candidates': counts['matched'],
+        'Toast items without R365 menu match': sum(n for status, n in counts.items() if 'unmatched_menu' in status),
+        'Categorized items without recipe (informational)': len(categorized_no_recipe),
+        'Ambiguous or conflicting matches': sum(n for status, n in counts.items() if 'ambiguous' in status or 'conflict' in status),
+        'Missing POS links': sum(n for status, n in counts.items() if 'unmatched_pos' in status),
+    }, warnings=list(warnings), findings=[findings])

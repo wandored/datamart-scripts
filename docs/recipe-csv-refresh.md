@@ -157,9 +157,10 @@ No materialized view refresh or weekly costing work is added here.
 ```
 
 Normal order is recipes/ingredients, menu/POS, menu mapping, then optional
-`--budget-year YEAR`. Each runner step has its own transaction. Failures stop
-later steps. Offline dry-run skips the database-backed menu mapping; invoke
-`src.menu-mapping --dry-run` separately for its existing database-backed preview.
+`--budget-year YEAR`. Each runner step has its own transaction. Failures skip required dependents while independent menu work continues.
+Runner dry-run now includes a read-only database-backed menu preview; it is not
+entirely offline. Use the import modules directly for offline CSV validation.
+See [daily utility](daily-manual-updates.md).
 Dry-run and schema validation are separate, mutually exclusive modes. Neither
 proves that a full import will succeed or predicts production identity matches.
 

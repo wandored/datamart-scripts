@@ -181,6 +181,14 @@ def print_summary(summary):
     print("Budget records: " + "; ".join(f"{key}={value:,}" for key, value in summary.items()))
 
 
+def run_module(options):
+    from src.maintenance_results import ModuleResult
+    code = main(['--target', 'v2', '--year', options.budget_year] +
+                (['--dry-run'] if options.dry_run else []))
+    return ModuleResult('budget-update', 'FAILED' if code else 'SUCCESS',
+                        errors=['Budget update failed; inspect the budget input and validation diagnostics.'] if code else [])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=("v1", "v2"), default="v1", help="Default v1 preserves the legacy connection")

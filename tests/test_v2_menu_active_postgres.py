@@ -103,7 +103,8 @@ class MenuActivePostgresTests(unittest.TestCase):
         self.assertEqual(query('SELECT id, is_active FROM r365.menu_items ORDER BY id'),
                          [(item_id, False), (old_id, True)])
         export(menus, MENU_ITEM_COLUMNS, [])
-        update_menu_csvs.update_menu_csvs(menus, positions)
+        with self.assertRaises(ValueError):
+            update_menu_csvs.update_menu_csvs(menus, positions)
         self.assertEqual(query('SELECT id, is_active FROM r365.menu_items ORDER BY id'),
                          [(item_id, False), (old_id, True)])
 

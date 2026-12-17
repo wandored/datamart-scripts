@@ -5,8 +5,8 @@ recipe/ingredient imports, menu/POS imports, menu mappings, optional budgets,
 `src.refresh_reporting`, then `src.audit_recipes`. Refresh and audit run once.
 Refresh analyzes `r365.mv_recipe_components` before refreshing and analyzing
 `r365.mv_recipe_item_quantities`. Both must succeed before the audit runs.
-Any preceding execution failure prevents the audit. Menu notifications and API
-ingestion schedules are unchanged.
+A failed or skipped reporting refresh prevents the audit. Unrelated weekly-cost
+failure does not. Menu findings are independent; API ingestion schedules are unchanged.
 
 The audit only reads V2. It uses `load_database_parameters` from
 `/etc/datamart-scripts/datamart_config.json` and explicitly supplies the parameters

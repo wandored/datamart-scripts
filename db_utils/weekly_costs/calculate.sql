@@ -3,11 +3,21 @@ WITH restaurants AS MATERIALIZED (
     SELECT r.id FROM core.restaurants r JOIN r365.locations l ON l.id = r.r365_guid
     WHERE r.active
       AND (%(restaurant_id)s::integer IS NULL OR r.id = %(restaurant_id)s)
+), assignments AS MATERIALIZED (
+    SELECT x.restaurant_id, x.toast_menu_item_id, x.r365_menu_item_id, x.r365_pos_item_id,
+           CASE WHEN m.is_recipe_assigned IS TRUE THEN m.recipe_id END AS recipe_id, m.name AS menu_name, m.is_active AS menu_active
+    FROM core.menu_item_mapping x JOIN restaurants r ON r.id = x.restaurant_id
+    JOIN r365.menu_items m ON m.id = x.r365_menu_item_id
+), restaurant_recipes AS MATERIALIZED (
+    -- Multiple Toast buttons can share one recipe. Keep unsold assigned recipes.
+    SELECT DISTINCT restaurant_id AS id, recipe_id FROM assignments
+    WHERE recipe_id IS NOT NULL
 ), quantities AS MATERIALIZED (
     SELECT * FROM r365.mv_recipe_item_quantities
 ), required_items AS (
-    SELECT DISTINCT item_id, reporting_uom_id, item_name, reporting_uom
-    FROM quantities WHERE item_id IS NOT NULL
+    SELECT DISTINCT r.id AS restaurant_id, q.item_id, q.reporting_uom_id
+    FROM restaurant_recipes r JOIN quantities q ON q.recipe_id = r.recipe_id
+    WHERE q.item_id IS NOT NULL
 ), invoice_days AS (
     SELECT p.restaurant_id, p.item_id, p.reporting_uom_id, p.date,
            SUM(p.price_observation_amount)::numeric /
@@ -39,7 +49,8 @@ WITH restaurants AS MATERIALIZED (
     SELECT DISTINCT ON (restaurant_id, item_id, reporting_uom_id) *
     FROM inventory_days ORDER BY restaurant_id, item_id, reporting_uom_id, date DESC
 ), item_keys AS (
-    SELECT r.id AS restaurant_id, q.item_id, q.reporting_uom_id FROM restaurants r CROSS JOIN required_items q
+    -- Preserve local observations for the independent price variance report.
+    SELECT restaurant_id, item_id, reporting_uom_id FROM required_items
     UNION SELECT restaurant_id, item_id, reporting_uom_id FROM invoices WHERE item_id IS NOT NULL
     UNION SELECT restaurant_id, item_id, reporting_uom_id FROM inventories WHERE item_id IS NOT NULL
 ), source_prices AS (
@@ -78,7 +89,7 @@ WITH restaurants AS MATERIALIZED (
              AND q.quantity_reporting < 'Infinity'::float8 AND q.item_id IS NOT NULL
              AND q.reporting_uom_id IS NOT NULL AS calculation_valid,
            q.recipe_complete IS TRUE AND q.invalid_component_count = 0 AS expansion_valid
-    FROM restaurants r CROSS JOIN quantities q
+    FROM restaurant_recipes r JOIN quantities q ON q.recipe_id = r.recipe_id
     LEFT JOIN ingredients i ON i.restaurant_id = r.id AND i.item_id = q.item_id
         AND i.reporting_uom_id IS NOT DISTINCT FROM q.reporting_uom_id
 ), extended_lines AS MATERIALIZED (
@@ -99,7 +110,7 @@ WITH restaurants AS MATERIALIZED (
            COALESCE(COUNT(l.recipe_id) > 0 AND COALESCE(c.valid, false)
              AND BOOL_AND(l.calculation_valid AND l.expansion_valid AND l.selected_unit_cost IS NOT NULL)
              AND m.yield_qty > 0 AND c.yield_uom_id IS NOT NULL, false) AS recipe_complete
-    FROM restaurants r CROSS JOIN r365.recipe_items m
+    FROM restaurant_recipes r JOIN r365.recipe_items m ON m.id = r.recipe_id
     LEFT JOIN component_validity c ON c.recipe_id = m.id
     LEFT JOIN extended_lines l ON l.restaurant_id = r.id AND l.recipe_id = m.id
     GROUP BY r.id, m.id, m.name, m.yield_qty, m.yield_uofm, c.valid, c.yield_uom_id, c.yield_uom
@@ -109,9 +120,4 @@ WITH restaurants AS MATERIALIZED (
                 WHEN ingredient_count = 0 THEN 'MISSING_INGREDIENTS'
                 WHEN missing_ingredient_count > 0 THEN 'MISSING_OR_INVALID_INGREDIENT'
                 ELSE 'INCOMPLETE_EXPANSION' END AS calculation_status FROM recipe_totals
-), assignments AS MATERIALIZED (
-    SELECT x.restaurant_id, x.toast_menu_item_id, x.r365_menu_item_id, x.r365_pos_item_id,
-           m.recipe_id, m.name AS menu_name, m.is_active AS menu_active
-    FROM core.menu_item_mapping x JOIN restaurants r ON r.id = x.restaurant_id
-    JOIN r365.menu_items m ON m.id = x.r365_menu_item_id
 )

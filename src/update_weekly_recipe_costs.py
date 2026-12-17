@@ -111,6 +111,27 @@ def insert_run(db, params, state, source, basis):
            fingerprint=source['fingerprint'], document=Json(source['document'])))
 
 
+def stage_publication(db):
+    # Use the original single calculation snapshot. Stage without indexes,
+    # foreign keys or per-row protection triggers, then publish in FK order.
+    import re
+    stages = []
+    def target(match):
+        table, columns = match.groups()
+        temp = 'stage_' + table
+        db.execute(f'CREATE TEMP TABLE {temp} ON COMMIT DROP AS '
+                   f'SELECT {columns} FROM reporting.{table} WITH NO DATA')
+        stages.append((table, f'INSERT INTO reporting.{table} ({columns}) '
+                        f'SELECT {columns} FROM pg_temp.{temp}'))
+        return f'INSERT INTO pg_temp.{temp} ({columns})'
+    staged = re.sub(r'INSERT INTO reporting\.(weekly_\w+)\s*\(([\w,\s]+)\)', target, PUBLISH_SQL)
+    if [name for name, _ in stages] != [
+            'weekly_ingredient_cost', 'weekly_recipe_cost',
+            'weekly_recipe_ingredient_cost', 'weekly_menu_recipe_assignment']:
+        raise ValueError('Unexpected snapshot SQL targets')
+    return staged, stages
+
+
 def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, backfill=False, now=None,
                  statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS):
     if restaurant_id is not None and not dry_run:
@@ -165,12 +186,15 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
             insert_run(db, params, state, source, basis)
             db.execute('SAVEPOINT snapshot_calculation')
         try:
-            query = CALCULATE_SQL + ('' if dry_run else PUBLISH_SQL) + SUMMARY_SQL
+            writes, stages = ('', []) if dry_run else stage_publication(db)
+            query = CALCULATE_SQL + writes + SUMMARY_SQL
             timed_execute(db, 'Ingredient and recipe calculation', query, params)
             summary = dict(db.fetchone())
             if not summary['restaurants_processed'] or not summary['recipe_records']:
                 raise ValueError('No eligible restaurants or recipes; publication refused')
             if not dry_run:
+                for table, statement in stages:
+                    timed_execute(db, 'Publish ' + table, statement)
                 db.execute('''UPDATE reporting.weekly_cost_runs SET execution_status='PUBLISHED',
                   completed_at=clock_timestamp(), restaurants_processed=%(restaurants_processed)s,
                   ingredient_records=%(ingredient_records)s, recipe_records=%(recipe_records)s,

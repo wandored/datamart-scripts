@@ -96,13 +96,15 @@ class V2MenuUpdateTests(unittest.TestCase):
         self.connect.assert_not_called()
         self.export(self.menus, MENU_ITEM_COLUMNS, [])
         self.export(self.positions, POS_ITEM_COLUMNS, [])
-        self.update()
+        with self.assertRaisesRegex(ValueError, 'nonempty'):
+            self.update()
+        self.connect.assert_not_called()
         self.execute.assert_not_called()
         statements = self.connection.cursor.return_value.execute.call_args_list
         self.assertFalse(any('SET is_active' in call.args[0] for call in statements))
 
     def test_reconciliation_failure_rolls_back_both_imports(self):
-        self.connection.cursor.return_value.execute.side_effect = [None, psycopg2.DataError('synthetic')]
+        self.connection.cursor.return_value.execute.side_effect = [None] * 3 + [psycopg2.DataError('synthetic')]
         with self.assertRaises(psycopg2.DataError):
             self.update()
         self.assertEqual(self.execute.call_count, 2)
@@ -125,6 +127,7 @@ class V2MappingTests(unittest.TestCase):
                      concept='Casual', r365_guid=UUID(int=5))
         self.sources = ([toast], [dict(id=UUID(int=1), name='Casual - Burger')],
                         [dict(pos_item_id=1000, menu_item='Casual - Burger')], [], True)
+        self.enterContext(patch.object(mapping.matching, 'source_warnings', return_value=[]))
         self.read = self.enterContext(patch.object(mapping.matching, 'read_sources', return_value=self.sources))
         self.write = self.enterContext(patch.object(mapping.matching, 'write_mappings', return_value=1))
 
@@ -137,12 +140,12 @@ class V2MappingTests(unittest.TestCase):
         self.connection.commit.assert_called_once()
         self.assertIn('matched', self.report.read_text())
         self.assertIn('recipe_id|category_1|category_2|category_3', self.items_report.read_text())
-        self.assertIn('R365 items missing category_2 (1):\n  Casual - Burger\n', output.getvalue())
+        self.assertIn('Burger | Casual - Burger | MISSING', output.getvalue())
 
     def test_preview_reads_only_and_missing_table_blocks_writes(self):
         self.read.return_value = (*self.sources[:4], False)
         mapping.update_mapping(self.report, dry_run=True, items_report_path=self.items_report)
-        self.assertIn('READ ONLY', self.connection.cursor.return_value.execute.call_args.args[0])
+        self.assertIn('READ ONLY', self.connection.cursor.return_value.execute.call_args_list[0].args[0])
         self.write.assert_not_called()
         with self.assertRaisesRegex(ValueError, 'Apply'):
             mapping.update_mapping(self.report, items_report_path=self.items_report)
@@ -175,15 +178,14 @@ class V2MappingTests(unittest.TestCase):
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_runner_orders_imports_before_mapping_and_stops_on_import_failure(self):
-        self.assertEqual(run_v2_updates.MODULES,
-                         ('src.update_weekly_recipe_costs', 'src.update_recipe_csvs', 'src.update_menu_csvs', 'src.menu-mapping',
-                          'src.refresh_reporting', 'src.audit_recipes'))
-        with patch.object(run_v2_updates.subprocess, 'run', side_effect=[
-            Mock(returncode=0), Mock(returncode=1),
-        ]) as run:
-            self.assertEqual(run_v2_updates.main([]), 1)
-        self.assertEqual(run.call_count, 2)
+    def test_runner_orders_imports_before_mapping_and_continues_on_import_failure(self):
+        from src.maintenance_results import ModuleResult, RunOptions
+        specs = run_v2_updates.select_modules(run_v2_updates.REGISTRY)
+        def execute(spec, options):
+            return ModuleResult(spec.identifier, 'FAILED' if spec.identifier == 'update-recipe-csvs' else 'SUCCESS')
+        results = run_v2_updates.run_modules(specs, RunOptions(), execute)
+        self.assertEqual(results['menu-mapping'].status, 'SUCCESS')
+        self.assertEqual(results['refresh-reporting'].status, 'SKIPPED')
 
 
 if __name__ == '__main__':

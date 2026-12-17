@@ -271,6 +271,41 @@ def correct_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
         return {'changed_records': len(changes), 'dry_run': dry_run}
 
 
+def _run_daily(options):
+    """Daily policy: publish once when eligible; never implicitly correct or backfill."""
+    from src.maintenance_results import ModuleResult
+    parameters = load_database_parameters()
+    now = datetime.now(ZoneInfo('America/New_York'))
+    with DatabaseConnection(connection_parameters=parameters) as db:
+        db.execute('SET TRANSACTION READ ONLY')
+        configure_timeout(db, DEFAULT_STATEMENT_TIMEOUT_SECONDS)
+        db.execute(CALENDAR_SQL)
+        fiscal_week = select_weeks(db.fetchall(), now.date())[0]
+        db.execute("""SELECT run_id FROM reporting.weekly_cost_runs
+                      WHERE fiscal_year=%s AND fiscal_period=%s AND fiscal_week=%s
+                        AND execution_status='PUBLISHED'""",
+                   (fiscal_week['year'], fiscal_week['period'], fiscal_week['week']))
+        published = db.fetchone()
+    metrics = {'Fiscal week': f"{fiscal_week['year']}/{fiscal_week['period']}/{fiscal_week['week']}",
+               'Historical locked weeks modified': 0}
+    if published:
+        return ModuleResult('weekly-recipe-costs', metrics={**metrics, 'Weeks published': 0},
+                            warnings=['Week already published; explicit --correct with an audit reason is required for eligible price corrections.'])
+    if now.weekday() != 2 and not options.dry_run:
+        return ModuleResult('weekly-recipe-costs', 'SKIPPED', metrics=metrics,
+                            warnings=['No published snapshot for the latest completed week. Frozen publication is Wednesday-only; review explicit backfill policy.'])
+    summary = process_week(parameters, fiscal_week, dry_run=options.dry_run, now=now)
+    return ModuleResult('weekly-recipe-costs', metrics={**metrics, **summary,
+                        'Weeks published': int(not options.dry_run and not summary.get('skipped'))})
+
+def run_module(options):
+    from src.maintenance_results import ModuleResult
+    try:
+        return _run_daily(options)
+    except (ValueError, ConfigurationError) as error:
+        return ModuleResult('weekly-recipe-costs', 'FAILED', errors=[str(error)])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')

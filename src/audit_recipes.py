@@ -278,6 +278,17 @@ def audit_recipes(*, dry_run=False, report_path=Path('output/v2_recipe_exception
     return summary
 
 
+def run_module(options):
+    from src.maintenance_results import ModuleResult
+    summary = audit_recipes(dry_run=options.dry_run)
+    if summary is None:
+        return ModuleResult('audit-recipes', metrics={'Audit': 'preview only; no queries executed'})
+    warnings = ['Recipe configuration findings are advisory; see output/v2_recipe_exceptions.csv.'] if summary['groups'] else []
+    return ModuleResult('audit-recipes', 'WARNING' if warnings else 'SUCCESS',
+                        metrics={key: value for key, value in summary.items() if key != 'groups'},
+                        warnings=warnings)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='Display the audit plan without database access')

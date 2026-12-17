@@ -48,6 +48,15 @@ def refresh_reporting(*, dry_run=False):
     # Completion means the transaction committed, including all requested views.
     for name, elapsed, row_count in completed:
         logger.info("Refresh complete: %s; elapsed=%.2fs; rows=%s", name, elapsed, f"{row_count:,}")
+    return completed
+
+def run_module(options):
+    from src.maintenance_results import ModuleResult
+    completed = refresh_reporting(dry_run=options.dry_run)
+    return ModuleResult('refresh-reporting', metrics={
+        'Views refreshed': 0 if options.dry_run else len(completed),
+        **{f'{name} rows inspected': rows for name, _, rows in (completed or [])},
+    })
 
 
 def main(argv=None):

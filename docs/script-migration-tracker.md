@@ -71,7 +71,7 @@ The recipe conversions preserve raw R365 export fields. The December 14 reconcil
 | `src/recipe-ingredient-update.py` | Copied (source import); active | `src.update_recipe_csvs` → `r365.ingredients`; legacy costing/reporting transformations still need review. |
 | `src/recipe-ingredients-flat.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
 | `src/recipe-table-update.py` | Copied; active | `src.update_recipe_csvs` → `r365.recipe_items`; legacy reporting consumers still need review. |
-| `src/run_all_updates.py` | Needs review; active | Review callers, destination, and any datamart-ingestion replacement. |
+| `src/run_all_updates.py` | Reviewed; active V1 | Runs legacy public-schema writers against the original DataMart through `.env/pgdb_config.json`; read-only preflight requires V1 tables before any module starts. V2 manual updates use the separate `src.run_v2_updates` runner with explicit V2 configuration. |
 | `src/run_v2_updates.py` | Reviewed; active | Authoritative manual V2 runner; recipe/menu imports, mappings, optional budgets, reporting refresh, then read-only recipe audit. Stops on the first execution failure and propagates dry-run to every step; audit configuration warnings do not fail the run. |
 | `src/audit_recipes.py` | New; active read-only V2 | Queries the reporting calculation exception view, materialized item conversion flags, source definition flags and active menu recipe assignments. Consolidated stdout/CSV reports, exact global UUID/path counts, advisory configuration warnings, nonzero execution errors, and offline dry-run. Registered after refresh. |
 | `src/refresh_reporting.py` | New; active | Explicit V2-only reporting materialized view refresh, `r365.mv_recipe_components` then dependent `r365.mv_recipe_item_quantities`, each followed by ANALYZE and row count. Ordered view collection, transactional rollback, timing logs, nonzero failure status and offline dry-run. Runs after optional budgets and before the read-only audit. |
@@ -140,3 +140,16 @@ by development.
   calendar deadline, historical composition reuse and atomic correction audit.
   Existing writer/connection target retained. Incremental migration and acceptance
   SQL are documented in `weekly-recipe-costs.md`; no production writes performed.
+
+## December 16, 2026 daily manual utility
+
+`src.run_v2_updates` remains the only runner. Added a lightweight registry/results
+contract, independent failure handling and prioritized menu findings. Read-only
+production inspection confirmed a stale Toast menu catalog hid The BT Chocolate
+Icebox Pie; mapping now supplements missing catalog GUIDs from current top-level
+nonvoid sales, with freshness warnings. No Toast ingestion ownership changes,
+production writes, schema migrations, V1 changes or scheduling were introduced.
+Recipe refresh and frozen weekly publication/correction policies are preserved.
+Empty menu/POS CSVs now abort before connecting. See
+[daily manual utility](daily-manual-updates.md) for verified sources, execution
+order, limitations and validation.

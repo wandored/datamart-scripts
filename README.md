@@ -26,9 +26,13 @@ Collection of utilities and scripts used to manage and update DataMart tables
 * specialty.txt # list of specialty items to exclude from menu engineering
 
 ## Running scripts
-Shared database and API settings are loaded from
-`/etc/datamart-scripts/datamart_config.json`, with no fallback to
-`.env/pgdb_config.json`. Toast Labor uses `LABOR_CLIENT_ID` and
+The V1 runner (`python -m src.run_all_updates`) and other legacy scripts using
+`DatabaseConnection()` write to the original DataMart using
+`.env/pgdb_config.json`. The runner checks for V1 public tables before starting
+any update. A missing or invalid legacy configuration stops the run; it never
+falls back to DataMart-V2. V2 writers pass database parameters explicitly from
+`/etc/datamart-scripts/datamart_config.json`. API clients continue to use the
+system configuration. Toast Labor uses `LABOR_CLIENT_ID` and
 `LABOR_CLIENT_SECRET`; the older `TOAST_LBR_ID` and `TOAST_LBR_SECRET` names
 are also supported in that file. Token caches retain their existing paths.
 
@@ -38,7 +42,10 @@ python -m src.<script_name>
 ### Manual DataMart-V2 updates
 
 `src.run_v2_updates` is the centralized entry point for manual and CSV-based
-DataMart-V2 updates.
+DataMart-V2 updates. Its primary purpose is a reliable daily report of outstanding
+Toast-matched R365 menu items requiring Category 2 assignment. See the
+[daily utility guide](docs/daily-manual-updates.md) for selection options, dependencies,
+source freshness, structured results and troubleshooting.
 
 After downloading the weekly R365 exports to `downloads/RecipeItems.csv`,
 `downloads/ingredients.csv`, `downloads/MenuItems.csv`, and `downloads/PosItems.csv`,
@@ -48,7 +55,7 @@ run all converted manual updates with:
 .venv/bin/python -m src.run_v2_updates
 ```
 
-Validate the CSVs offline without database access:
+Preview without database writes (mapping and costing read V2):
 
 ```sh
 .venv/bin/python -m src.run_v2_updates --dry-run
@@ -59,7 +66,9 @@ fiscal week before definitions change, then `src.update_recipe_csvs`,
 `src.update_menu_csvs`, then
 `src.menu-mapping`, optional `src.budget-update` with `--budget-year YEAR`, and
 `src.refresh_reporting`, followed by the read-only `src.audit_recipes` step.
-Each step commits separately; execution failure stops subsequent steps.
+Each step commits separately. Failed steps do not stop unrelated modules;
+required dependents are skipped with a reason. Menu findings are always explicitly
+reported as available or unavailable, and are presented first.
 Weekly snapshot publication is Wednesday-only, immutable and idempotent; recipes
 with missing prices retain NULL full costs and a separate known subtotal.
 Deploy the [weekly costing migration and provenance bootstrap](docs/weekly-recipe-costs.md)
@@ -69,7 +78,8 @@ Costing prints stage timings and defaults to a 300-second SQL statement timeout.
 transaction; midweek previews are estimates. Historical backfills explicitly use
 current recipes at historical prices and never replace a published week.
 Reporting refresh and audit each run once after all imports succeed.
-Recipe and menu CSV dry runs validate offline; the runner skips menu mapping.
+Recipe and menu CSV dry runs validate offline; menu mapping previews previously
+imported tables in a read-only transaction.
 Use `--validate-schema` for read-only recipe schema and reporting-view checks.
 To validate only menu/POS
 exports offline, run `.venv/bin/python -m src.update_menu_csvs --dry-run`.
@@ -84,7 +94,8 @@ New scripts use `/etc/datamart-scripts/datamart_config.json`; the
 `PSYCOPG2_DATABASE` value in that file supplies the actual PostgreSQL database name
 for DataMart-V2. The JSON uses the existing `HOST_SERVER`,
 `PSYCOPG2_DATABASE`, `PSYCOPG2_USER`, and `PSYCOPG2_PASS` setting names. The new
-runner never uses `.env/pgdb_config.json` and stops if any update fails.
+runner never uses `.env/pgdb_config.json` and returns nonzero for execution failures
+after finishing independent work.
 
 The recipe importer validates complete, nonempty exports before connecting and
 upserts recipe UUIDs while refreshing the complete ingredient snapshot in one
@@ -105,8 +116,8 @@ The menu/POS importer validates both exports first, preserves source fields and
 upserts both `r365.menu_items` and `r365.pos_items` by UUID `id` in one transaction.
 For menu items, each nonempty **complete active-item export** sets present UUIDs
 to `is_active = true` and missing UUIDs to `false`; reappearing UUIDs reactivate.
-Historical rows and mappings remain stored. Empty menu exports skip status
-reconciliation, and absent POS rows remain stored unchanged. The mapping step then
+Historical rows and mappings remain stored. Empty menu/POS exports fail before
+connecting; absent POS rows remain stored unchanged. The mapping step then
 reads V2 Toast, restaurant, menu and POS tables and inserts only new unique matches
 into `core.menu_item_mapping`.
 Existing mappings are preserved. Its stdout missing-category-2 list includes only

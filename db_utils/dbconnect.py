@@ -30,7 +30,8 @@ class DatabaseConnection:
     - Transaction is committed on successful __exit__.
     - Transaction is rolled back if an exception occurs.
     - Methods require an active context.
-    - Explicit connection_parameters bypass shared configuration entirely.
+    - Implicit connections use the original DataMart configuration.
+    - Explicit connection_parameters bypass legacy configuration entirely.
     """
 
     def __init__(self, autocommit: bool = False, *, connection_parameters=None):
@@ -42,15 +43,9 @@ class DatabaseConnection:
     def __enter__(self) -> "DatabaseConnection":
         parameters = self.connection_parameters
         if parameters is None:
-            # Shared settings are loaded only for callers using the default.
-            from db_utils.config import Config
+            from db_utils.legacy_config import load_database_parameters
 
-            parameters = {
-                "host": Config.HOST_SERVER,
-                "database": Config.PSYCOPG2_DATABASE,
-                "user": Config.PSYCOPG2_USER,
-                "password": Config.PSYCOPG2_PASS,
-            }
+            parameters = load_database_parameters()
         try:
             self.conn = psycopg2.connect(**parameters)
 

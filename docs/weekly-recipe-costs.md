@@ -156,13 +156,14 @@ restaurant whose `r365_guid` resolves to `r365.locations.id`, and every recipe
 master regardless of menu assignment or sales history. Active restaurants without
 a valid location are excluded. Closed restaurants are not reconstructed for backfills.
 
-The runner order is costs → recipe CSV → menu CSV → mapping → optional budgets →
-reporting refresh → audit. It propagates `--dry-run` to all modules. Each import
-retains its existing independent transaction. Snapshot failure stops before source
-replacement. A successful snapshot followed by a failed CSV import is safe to retry:
-the existing publication is skipped before checking Wednesday/provenance guards.
-Midweek imports can resume only when the latest completed week is already published.
-No scheduling is added.
+The runner retains frozen publication before source mutations, then recipe CSV,
+menu CSV, mapping, optional budgets, reporting refresh and audit. The structured
+daily entry point skips already-published weeks and reports ineligible non-Wednesday
+publication as SKIPPED. It never implicitly corrects or backfills. Cost failure
+no longer blocks independent imports or menu reporting; it remains visible in the
+summary and returns a failed execution status. This deliberately preserves the
+frozen composition policy rather than silently moving publication after imports.
+See [daily orchestration](daily-manual-updates.md). No scheduling is added.
 
 ## Prices and completeness
 

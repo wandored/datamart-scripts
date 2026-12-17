@@ -30,7 +30,9 @@ mapping command to insert new mappings and print the missing-category-2 list.
 Optional budget imports run next, followed by the
 [reporting materialized view refresh](reporting-refresh.md) and read-only
 [recipe exception audit](recipe-audit.md).
-Each step commits independently and failure stops the runner.
+Each step commits independently. Mapping still runs after unrelated failures;
+failed CSV imports produce an explicit previously-imported-data warning. See
+[daily orchestration](daily-manual-updates.md) for dependencies and options.
 `--dry-run` propagates to each step: CSV validation is offline; mapping uses a
 read-only V2 transaction. A dry run validates CSVs without importing them, so
 its review reflects the currently stored tables. Toast data must already be
@@ -40,6 +42,12 @@ The legacy `src.menu-item-map` command is archived at
 `archive/src/menu-item-map.py`; use the V2 workflow above.
 
 ## Source data and reports
+
+The mapping step supplements `toast.menu_items` with distinct top-level, current,
+nonvoid `toast.selections` item GUIDs/names absent from the catalog. Stale catalog
+coverage is reported explicitly; sold-item discovery does not repair ingestion or
+discover new unsold items. No Toast source tables are written. See the
+[verified regression diagnosis](daily-manual-updates.md#regression-diagnosis-and-validation).
 
 The mapping step links each restaurant-scoped Toast menu-item UUID to the
 concept-level R365 menu-item UUID and numeric POS item ID. It reads imported
@@ -66,6 +74,8 @@ files. Both reports are generated during normal runs and previews.
 The command also prints a short list of matching R365 item names with null or
 blank `category_2` and `is_active = true` to standard output. Each full
 concept-prefixed name appears once, even when matched at multiple restaurants.
+Ambiguous or conflicting matches are secondary diagnostics, not automatic assignments.
+An explicit no-action message or report-unavailable message is always shown.
 Items missing only a recipe or
 other categories remain in the CSV review without appearing in this list.
 
@@ -82,7 +92,7 @@ location filters. On each nonempty import, present UUIDs are upserted as active;
 previously active UUIDs absent from the export become inactive. A returning UUID
 reactivates even if its name changed. Omission defines inactivity for this workflow;
 the export does not supply an explicit archived flag. POS rows are not deactivated.
-An empty menu export skips status reconciliation rather than deactivating all rows.
+An empty menu or POS export fails before connecting; neither table changes.
 
 Menu/POS upserts and menu status changes commit together. The importer reports
 how many menu rows became inactive and lists their names/IDs after commit.

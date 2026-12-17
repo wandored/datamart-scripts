@@ -59,11 +59,11 @@ def update_jobtitle(db, client):
     payload = get_jobs(client, start_date, end_date)
     if payload is None:
         logging.error("Failed to retrieve jobTitle")
-        return
+        return 1
 
     if not payload:
         logging.info("No changes found for jobTitle")
-        return
+        return 0
 
     df = pd.DataFrame(
         [
@@ -172,11 +172,11 @@ def update_company(db, client):
     payload = get_vendors(client, start_date, end_date)
     if payload is None:
         logging.error("Failed to retrieve Company")
-        return
+        return 1
 
     if not payload:
         logging.info("No changes found for Company")
-        return
+        return 0
 
     df = pd.DataFrame(
         [
@@ -282,11 +282,11 @@ def update_sales_accounts(db, client):
     payload = get_pos_mapping(client, "posMappingSalesAccount", start_date)
     if payload is None:
         logging.error("Failed to retrieve posMappingSalesAccount")
-        return
+        return 1
 
     if not payload:
         logging.info("No changes found for posMappingSalesAccount")
-        return
+        return 0
 
     df = pd.DataFrame(
         [
@@ -343,13 +343,24 @@ def update_sales_accounts(db, client):
         return 1
 
 
-if __name__ == "__main__":
+def main():
     client = R365Client()
     with DatabaseConnection() as db:
-        update_glaccount(db, client)
-        update_jobtitle(db, client)
-        update_location(db, client)
-        update_company(db, client)
+        for label, update in (
+            ("glaccount", update_glaccount),
+            ("jobtitle", update_jobtitle),
+            ("location", update_location),
+            ("company", update_company),
+        ):
+            if update(db, client) == 1:
+                raise RuntimeError(f"V1 {label} update failed; transaction rolled back")
         recipe_df = get_recipe_items("downloads/RecipeItems.csv")
-        update_item(db, client, recipe_df)
-        update_sales_accounts(db, client)
+        if update_item(db, client, recipe_df) == 1:
+            raise RuntimeError("V1 item update failed; transaction rolled back")
+        if update_sales_accounts(db, client) == 1:
+            raise RuntimeError("V1 sales account update failed; transaction rolled back")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -195,20 +195,25 @@ class V2RecipeUpdateTests(unittest.TestCase):
 
 
 class V2RunnerTests(unittest.TestCase):
-    def test_runner_uses_project_interpreter_and_forwards_dry_run(self):
-        with patch.object(run_v2_updates.subprocess, 'run', return_value=Mock(returncode=0)) as run:
-            self.assertEqual(run_v2_updates.main(['--dry-run']), 0)
-        self.assertEqual([call.args[0] for call in run.call_args_list], [
-            [sys.executable, '-m', module, '--dry-run'] for module in run_v2_updates.MODULES if module != "src.menu-mapping"
-        ])
-        self.assertTrue(all(call.kwargs['cwd'] == run_v2_updates.PROJECT_ROOT
-                            for call in run.call_args_list))
+    def test_runner_forwards_read_only_options_to_every_module(self):
+        from src.maintenance_results import ModuleResult, RunOptions
+        calls = []
+        def execute(spec, options):
+            calls.append((spec.identifier, options.dry_run))
+            return ModuleResult(spec.identifier)
+        specs = run_v2_updates.select_modules(run_v2_updates.REGISTRY)
+        run_v2_updates.run_modules(specs, RunOptions(dry_run=True), execute)
+        self.assertTrue(all(dry for _, dry in calls))
+        self.assertIn(('menu-mapping', True), calls)
 
-    def test_runner_stops_before_next_module_on_failure(self):
-        with patch.object(run_v2_updates, 'MODULES', ('first', 'second')), \
-                patch.object(run_v2_updates.subprocess, 'run', return_value=Mock(returncode=1)) as run:
-            self.assertEqual(run_v2_updates.main([]), 1)
-        self.assertEqual(run.call_count, 1)
+    def test_runner_continues_independent_module_on_failure(self):
+        from src.maintenance_registry import ModuleSpec
+        from src.maintenance_results import ModuleResult, RunOptions
+        specs = [ModuleSpec('first', 'First', 'first', 1), ModuleSpec('second', 'Second', 'second', 2)]
+        run = Mock(side_effect=[ModuleResult('first', 'FAILED'), ModuleResult('second')])
+        results = run_v2_updates.run_modules(specs, RunOptions(), run)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(results['second'].status, 'SUCCESS')
 
 
 if __name__ == '__main__':

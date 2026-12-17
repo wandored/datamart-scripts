@@ -35,15 +35,12 @@ class BudgetValidationTests(unittest.TestCase):
                 self.assertEqual(load.call_count, int(target == "v2"))
 
     def test_manual_runner_budget_opt_in(self):
-        runner = importlib.import_module("src.run_v2_updates")
-        with patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
-            self.assertEqual(runner.main(["--budget-year", "2026", "--dry-run"]), 0)
-        self.assertEqual(run.call_args_list[-3].args[0][1:],
-                         ["-m", "src.budget-update", "--target", "v2", "--year", "2026", "--dry-run"])
-        self.assertEqual(run.call_args_list[-2].args[0][1:],
-                         ["-m", "src.refresh_reporting", "--dry-run"])
-        self.assertEqual(run.call_args_list[-1].args[0][1:],
-                         ["-m", "src.audit_recipes", "--dry-run"])
+        from src.maintenance_registry import REGISTRY
+        from src.run_v2_updates import select_modules
+        specs = select_modules(REGISTRY, budget_year='2026')
+        ids = [s.identifier for s in specs]
+        self.assertLess(ids.index('budget-update'), ids.index('refresh-reporting'))
+        self.assertIn('budget-update', next(s.dependencies for s in specs if s.identifier == 'refresh-reporting'))
 
     def test_reject_invalid_records(self):
         for column, value in [

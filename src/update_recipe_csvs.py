@@ -55,6 +55,13 @@ def update_recipe_csvs(recipe_items_path, ingredients_path, *, dry_run=False,
         plan = ingredient_snapshot.build_plan(
             recipes, ingredients, state['recipe_items'], state['purchase_items'], state['ingredients'],
             historical_names=state['historical_names'], allow_large_reduction=allow_large_reduction)
+        previous = {row['id']: row for row in state['recipe_items']}
+        added = sum(row['id'] not in previous for row in recipes)
+        renamed = sum(row['id'] in previous and row['name'] != previous[row['id']]['name'] for row in recipes)
+        updated = sum(row['id'] in previous and any(row.get(c) != previous[row['id']].get(c)
+                      for c in RECIPE_COLUMNS.values()) for row in recipes)
+        plan['counts'].update(recipes_added=added, recipes_updated=updated, recipes_renamed=renamed,
+                              recipes_unchanged=len(recipes) - added - updated)
         print('Planned import counts: ' + ', '.join(f'{key}={value:,}' for key, value in plan['counts'].items()))
         for issue in plan['issues']:
             print(f"CSV row {issue['source_row']}: {issue['field']} identity {issue['status']}; UUID left NULL.")
@@ -85,6 +92,22 @@ def safe_database_error(error):
     if constraint and re.fullmatch('[a-zA-Z_][a-zA-Z_0-9]{0,62}', constraint):
         label += f'; constraint={constraint}'
     return label
+
+
+def run_module(options):
+    from src.maintenance_results import ModuleResult
+    if options.validate_schema:
+        check_database_schema()
+        return ModuleResult('update-recipe-csvs', metrics={'Schema validation': 'passed (read-only)'})
+    plan = update_recipe_csvs(DOWNLOADS / 'RecipeItems.csv', DOWNLOADS / 'ingredients.csv',
+                              dry_run=options.dry_run,
+                              allow_large_reduction=options.allow_large_reduction)
+    if plan is None:
+        return ModuleResult('update-recipe-csvs', metrics={'CSV validation': 'passed; no writes'},
+                            warnings=['Offline preview does not validate database identities or reductions.'])
+    warnings = [f"{len(plan['issues'])} unresolved or ambiguous recipe/ingredient identities; UUIDs left NULL."] if plan['issues'] else []
+    return ModuleResult('update-recipe-csvs', 'WARNING' if warnings else 'SUCCESS',
+                        metrics=plan['counts'], warnings=warnings)
 
 
 def main(argv=None):

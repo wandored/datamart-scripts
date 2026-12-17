@@ -96,15 +96,11 @@ class SnapshotTests(unittest.TestCase):
             self.plan([], first, allow_large_reduction=True)
 
     def test_optional_budget_order_and_schema_only_mode(self):
-        with patch.object(run_v2_updates.subprocess, 'run') as run:
-            run.return_value.returncode = 0
-            run_v2_updates.main(['--budget-year', '2026'])
-            self.assertEqual([c.args[0][2] for c in run.call_args_list],
-                             [*run_v2_updates.MODULES[:-2], 'src.budget-update', *run_v2_updates.MODULES[-2:]])
-            run.reset_mock()
-            run_v2_updates.main(['--validate-schema'])
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(run.call_args.args[0][2:], ['src.update_recipe_csvs', '--validate-schema'])
+        specs = run_v2_updates.select_modules(run_v2_updates.REGISTRY, budget_year='2026')
+        ids = [s.identifier for s in specs]
+        self.assertLess(ids.index('budget-update'), ids.index('refresh-reporting'))
+        specs = run_v2_updates.select_modules(run_v2_updates.REGISTRY, validate_schema=True)
+        self.assertEqual([s.identifier for s in specs], ['update-recipe-csvs'])
 
 
 if __name__ == '__main__':

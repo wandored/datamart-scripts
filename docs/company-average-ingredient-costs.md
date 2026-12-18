@@ -1,5 +1,9 @@
 # Company-average ingredient cost fallback
 
+For installations where the company-average migrations are already applied,
+use the [incremental bulk correction migration and safe week-416 retry](weekly-cost-bulk-correction.md).
+Do not rerun the migrations below for the production incident.
+
 DataMart-V2 calculation version `weekly-cost-v3-company-average` retains current
 recipes at historical prices, existing local source precedence and snapshot
 publication rules. The shared `db_utils/weekly_costs/company_prices.sql` stage

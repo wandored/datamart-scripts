@@ -182,6 +182,7 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
         self.execute(Path('db_utils/schema/reporting_current_costs.sql').read_text())
         self.execute(Path('db_utils/schema/reporting_company_average_costs_migration.sql').read_text())
+        self.execute(Path('db_utils/schema/reporting_weekly_cost_bulk_correction_migration.sql').read_text())
         self.refresh()
         # Simulate provenance captured before cutoff; only this isolated fixture changes this state.
         self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")

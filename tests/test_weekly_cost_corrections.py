@@ -3,9 +3,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from decimal import Decimal
 import io
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
+from uuid import uuid4
 
 from db_utils.dbconnect import DatabaseConnection
 from test_weekly_recipe_costs import WeeklyCostPostgresTests, calendar_week, NY
@@ -27,6 +30,10 @@ class CorrectionWindowTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     costs.main(args)
                 load.assert_not_called()
+        with patch.object(costs, 'load_database_parameters') as load, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                costs.main(['--changes-report','/tmp/correction.jsonl'])
+            load.assert_not_called()
 
 
 class CorrectionPostgresTests(WeeklyCostPostgresTests):
@@ -196,17 +203,28 @@ class CorrectionPostgresTests(WeeklyCostPostgresTests):
             self.execute("UPDATE reporting.weekly_cost_corrections SET reason='tamper'")
         self.conn.rollback()
 
-    def test_source_change_previews_recipe_with_unchanged_total(self):
+    def test_source_change_omits_unchanged_recipe_preview(self):
         self.prepare_correction(inventory=True)
         self.change_price(9)
         output = io.StringIO()
         with redirect_stdout(output):
             self.correct(dry_run=True)
-        self.assertIn('"record": "weekly_recipe_cost"', output.getvalue())
+        self.assertNotIn('"record": "weekly_recipe_cost"', output.getvalue())
         self.correct()
         changes = self.execute('SELECT changes FROM reporting.weekly_cost_corrections')[0][0]
         self.assertEqual([c['table'] for c in changes], ['weekly_ingredient_cost'])
         self.assertTrue(self.correct()['skipped'])
+
+    def test_dry_run_streams_full_changed_report_without_publishing(self):
+        self.prepare_correction()
+        self.change_price()
+        with TemporaryDirectory() as directory:
+            report = Path(directory) / 'changes.jsonl'
+            result = self.correct(dry_run=True, changes_report=report)
+            rows = [json.loads(line) for line in report.read_text().splitlines()]
+        self.assertEqual(len(rows), result['changed_records'])
+        self.assertTrue(all(row['changed'] for row in rows))
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections'),[(0,)])
 
     def test_fallback_correction_keeps_company_donors_when_recipient_filtered(self):
         self.invoice(4,restaurant=2)
@@ -236,6 +254,51 @@ class CorrectionPostgresTests(WeeklyCostPostgresTests):
         self.assertEqual(self.ingredient()[2:],(Decimal(7),'COMPANY_AVERAGE'))
         self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_ingredient_cost WHERE restaurant_id=2'),[(0,)])
         self.assertTrue(self.correct(restaurant_id=1)['skipped'])
+
+    def test_staged_publication_rejects_invalid_duplicate_and_stale_rows(self):
+        self.prepare_correction()
+        base = """SELECT 'weekly_ingredient_cost'::text AS "table",
+            to_jsonb(i) AS previous,
+            to_jsonb(i) || jsonb_build_object(
+                'invoice_unit_cost', 6, 'selected_unit_cost', 6) AS proposed,
+            false AS inventory_masks_invoice, true AS changed
+            FROM reporting.weekly_ingredient_cost i WHERE i.restaurant_id=1"""
+        invalid = {
+            'disallowed column': base.replace("'invoice_unit_cost', 6", "'item_name', 'Tampered', 'invoice_unit_cost', 6"),
+            'duplicate key': base + ' UNION ALL ' + base,
+            'stale previous': base.replace('to_jsonb(i) AS previous',
+                "to_jsonb(i) || jsonb_build_object('selected_unit_cost', 999) AS previous"),
+            'invalid proposal': base.replace("'selected_unit_cost', 6", "'selected_unit_cost', -6"),
+            'wrong original run': base.replace('to_jsonb(i) AS previous',
+                "to_jsonb(i) || jsonb_build_object('run_id', '00000000-0000-0000-0000-000000000999') AS previous"),
+        }
+        target = self.execute('SELECT run_id FROM reporting.weekly_cost_runs WHERE execution_status=\'PUBLISHED\'')[0][0]
+        for label, query in invalid.items():
+            with self.subTest(label=label), self.assertRaises(Exception):
+                with DatabaseConnection(connection_parameters=self.params) as db:
+                    db.execute('CREATE TEMP TABLE weekly_correction_input ON COMMIT DROP AS ' + query)
+                    db.execute('SELECT reporting.publish_weekly_correction(%s,%s,%s,NULL::jsonb)',
+                               (target,uuid4(),'Invalid correction'))
+            self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections'),[(0,)])
+            self.assertEqual(self.ingredient()[2],4)
+
+    def test_caller_cannot_authorize_direct_snapshot_update(self):
+        self.prepare_correction()
+        self.execute("""CREATE TEMP TABLE weekly_correction_authorized (
+            run_id uuid, correction_id uuid, table_name text, restaurant_id int,
+            record_key jsonb, previous jsonb, proposed jsonb) ON COMMIT PRESERVE ROWS""")
+        self.execute("""INSERT INTO weekly_correction_authorized
+            SELECT run_id, '00000000-0000-0000-0000-000000000999'::uuid,
+                'weekly_ingredient_cost', restaurant_id,
+                jsonb_build_array(item_id::text, reporting_uom_id::text),
+                to_jsonb(i), to_jsonb(i) || jsonb_build_object(
+                    'selected_unit_cost', 6, 'invoice_unit_cost', 6)
+            FROM reporting.weekly_ingredient_cost i WHERE restaurant_id=1""")
+        with self.assertRaises(Exception):
+            self.execute("""UPDATE reporting.weekly_ingredient_cost
+                SET selected_unit_cost=6,invoice_unit_cost=6 WHERE restaurant_id=1""")
+        self.conn.rollback()
+        self.assertEqual(self.ingredient()[2],4)
 
 
 def load_tests(loader, tests, pattern):

@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime
 from decimal import Decimal
 import json
+from pathlib import Path
 import sys
 from time import perf_counter
 from uuid import uuid4
@@ -18,6 +19,7 @@ from src.weekly_cost_source import LOCK_KEY, SOURCE_SQL, SQL_ROOT
 
 CALCULATION_VERSION = 'weekly-cost-v3-company-average'
 DEFAULT_STATEMENT_TIMEOUT_SECONDS = 300
+CORRECTION_SAMPLE_LIMIT = 10
 FROZEN = 'FROZEN_WEEKLY_SNAPSHOT'
 ESTIMATE = 'CURRENT_RECIPE_HISTORICAL_PRICES'
 
@@ -254,7 +256,69 @@ def validate_correction_window(fiscal_week, now):
         raise ValueError('Published week is outside the six-day correction window')
 
 
+def print_correction_sample(change):
+    old, new = change['previous'], change['proposed']
+    if change['table'] == 'weekly_recipe_ingredient_cost':
+        return
+    recipe = change['table'] == 'weekly_recipe_cost'
+    field = 'recipe_cost' if recipe else 'selected_unit_cost'
+    difference = None if old[field] is None or new[field] is None else new[field] - old[field]
+    print(json.dumps(dict(record=change['table'], restaurant_id=old['restaurant_id'],
+        name=old['recipe_name' if recipe else 'item_name'],
+        id=old['recipe_id' if recipe else 'item_id'], previous_cost=old[field],
+        proposed_cost=new[field], difference=difference,
+        previous_source=old.get('cost_source'), proposed_source=new.get('cost_source'),
+        previous_invoice_cost=old.get('invoice_unit_cost'), proposed_invoice_cost=new.get('invoice_unit_cost'),
+        previous_status=old['calculation_status'], proposed_status=new['calculation_status'],
+        previous_complete=old.get('recipe_complete'), proposed_complete=new.get('recipe_complete'),
+        previous_known_subtotal=old.get('known_subtotal'), proposed_known_subtotal=new.get('known_subtotal'),
+        inventory_masks_corrected_invoice=change['inventory_masks_invoice']), default=str, sort_keys=True))
+
+
+def preview_correction(db, query, params, report_path=None):
+    """Stream only changed rows in a read-only transaction, without aggregating JSON."""
+    print('  Correction comparison: starting', flush=True)
+    started = perf_counter()
+    counts = {}
+    samples = 0
+    report = None
+    try:
+        if report_path is not None:
+            report = Path(report_path).open('w', encoding='utf-8')
+        db.execute('DECLARE weekly_correction_preview NO SCROLL CURSOR FOR '
+                   'SELECT to_jsonb(change)::text AS record FROM (' + query + ') change', params)
+        while True:
+            db.execute('FETCH FORWARD 500 FROM weekly_correction_preview')
+            rows = db.fetchall()
+            if not rows:
+                break
+            for row in rows:
+                raw = row['record']
+                if report:
+                    report.write(raw + '\n')
+                change = json.loads(raw, parse_float=Decimal)
+                table = change['table']
+                counts[table] = counts.get(table, 0) + 1
+                if samples < CORRECTION_SAMPLE_LIMIT and table != 'weekly_recipe_ingredient_cost':
+                    print_correction_sample(change)
+                    samples += 1
+            if sum(counts.values()) % 10000 < len(rows):
+                print(f"  Correction comparison: {sum(counts.values())} changed rows", flush=True)
+        db.execute('CLOSE weekly_correction_preview')
+    finally:
+        if report:
+            report.close()
+    print(f'  Correction comparison: finished in {perf_counter() - started:.1f}s; '
+          f'{sum(counts.values())} changed rows; by table={json.dumps(counts, sort_keys=True)}', flush=True)
+    if report_path is not None:
+        print(f'  Full changed-row report: {report_path}')
+    elif sum(counts.values()) > samples:
+        print('  Preview shows a sample; use --changes-report with --dry-run for all changed rows.')
+    return sum(counts.values())
+
+
 def correct_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, reason=None,
+                 changes_report=None,
                  statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS):
     if not dry_run and (not reason or not reason.strip()):
         raise ValueError('--reason is required to publish a correction')
@@ -288,42 +352,40 @@ def correct_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
                 raise ValueError('Restaurant is absent from the published snapshot')
         params = dict(checked, original_run_id=original['run_id'], restaurant_id=restaurant_id)
         query = load_cost_sql('correct.sql')
-        # Keep PostgreSQL numeric JSON intact for publication; Python floats would lose precision.
-        timed_execute(db, 'Correction comparison',
-                      "SELECT COALESCE(jsonb_agg(changes) FILTER (WHERE changed), '[]'::jsonb)::text AS changes, "
-                      "COALESCE(jsonb_agg(changes), '[]'::jsonb)::text AS preview FROM (" +
-                      query + ') changes', params)
-        comparison = db.fetchone()
-        records = comparison['changes']
-        changes = json.loads(records, parse_float=Decimal)
-        for change in json.loads(comparison['preview'], parse_float=Decimal):
-            old, new = change['previous'], change['proposed']
-            if change['table'] == 'weekly_recipe_ingredient_cost':
-                continue
-            recipe = change['table'] == 'weekly_recipe_cost'
-            field = 'recipe_cost' if recipe else 'selected_unit_cost'
-            difference = None if old[field] is None or new[field] is None else new[field] - old[field]
-            print(json.dumps(dict(record=change['table'], restaurant_id=old['restaurant_id'],
-                name=old['recipe_name' if recipe else 'item_name'],
-                id=old['recipe_id' if recipe else 'item_id'], previous_cost=old[field],
-                proposed_cost=new[field], difference=difference,
-                previous_source=old.get('cost_source'), proposed_source=new.get('cost_source'),
-                previous_invoice_cost=old.get('invoice_unit_cost'), proposed_invoice_cost=new.get('invoice_unit_cost'),
-                previous_status=old['calculation_status'], proposed_status=new['calculation_status'],
-                previous_complete=old.get('recipe_complete'), proposed_complete=new.get('recipe_complete'),
-                previous_known_subtotal=old.get('known_subtotal'), proposed_known_subtotal=new.get('known_subtotal'),
-                inventory_masks_corrected_invoice=change['inventory_masks_invoice']), default=str, sort_keys=True))
-        if not changes:
+        if dry_run:
+            changed_count = preview_correction(db, query, params, changes_report)
+        else:
+            # The large payload stays on the server. No JSON literal or bound
+            # parameter containing audit rows appears in the logged SQL text.
+            timed_execute(db, 'Correction comparison',
+                          'CREATE TEMP TABLE weekly_correction_input ON COMMIT DROP AS ' + query,
+                          params)
+            db.execute('''SELECT "table", count(*) AS records
+                          FROM pg_temp.weekly_correction_input GROUP BY "table"''')
+            counts = {row['table']: row['records'] for row in db.fetchall()}
+            changed_count = sum(counts.values())
+            print(f'  Correction comparison: {changed_count} changed rows; '
+                  f'by table={json.dumps(counts, sort_keys=True)}', flush=True)
+            db.execute('''SELECT to_jsonb(change)::text AS record
+                          FROM pg_temp.weekly_correction_input change LIMIT %s''',
+                       (CORRECTION_SAMPLE_LIMIT,))
+            for row in db.fetchall():
+                print_correction_sample(json.loads(row['record'], parse_float=Decimal))
+        if not changed_count:
             print('No changed records; correction skipped.')
             return {'skipped': True}
         correction_id = uuid4()
         if not dry_run:
-            db.execute('SELECT reporting.publish_weekly_correction(%s,%s,%s,%s::jsonb)',
-                       (original['run_id'], correction_id, reason.strip(), records))
-        print(f"{'Dry run' if dry_run else 'Published correction'}: {len(changes)} changed records; "
+            notice_count = len(db.conn.notices)
+            timed_execute(db, 'Correction publication',
+                          'SELECT reporting.publish_weekly_correction(%s,%s,%s,NULL::jsonb)',
+                          (original['run_id'], correction_id, reason.strip()))
+            for notice in db.conn.notices[notice_count:]:
+                print('  ' + notice.strip(), flush=True)
+        print(f"{'Dry run' if dry_run else 'Published correction'}: {changed_count} changed records; "
               f"original_run_id={original['run_id']}" +
               ('' if dry_run else f'; correction_id={correction_id}'))
-        return {'changed_records': len(changes), 'dry_run': dry_run}
+        return {'changed_records': changed_count, 'dry_run': dry_run}
 
 
 def _run_daily(options):
@@ -366,6 +428,8 @@ def main(argv=None):
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--correct', action='store_true', help='Correct published prices within six days')
     parser.add_argument('--reason', help='Required audit reason for correction publication')
+    parser.add_argument('--changes-report', type=Path,
+                        help='Write all changed correction rows as JSON lines during --correct --dry-run')
     parser.add_argument('--year', type=int)
     parser.add_argument('--period', type=int, nargs='+', help='One or more fiscal periods')
     parser.add_argument('--week', type=int)
@@ -383,6 +447,8 @@ def main(argv=None):
         parser.error('--correct publication requires --reason')
     if args.reason and not args.correct:
         parser.error('--reason requires --correct')
+    if args.changes_report and not (args.correct and args.dry_run):
+        parser.error('--changes-report requires --correct --dry-run')
     if args.restaurant_id is not None and not args.dry_run and not args.correct:
         parser.error('--restaurant-id requires --dry-run')
     try:
@@ -397,7 +463,8 @@ def main(argv=None):
         for fiscal_week in weeks:
             if args.correct:
                 correct_week(parameters, fiscal_week, dry_run=args.dry_run, restaurant_id=args.restaurant_id,
-                             reason=args.reason, statement_timeout_seconds=args.statement_timeout_seconds)
+                             reason=args.reason, changes_report=args.changes_report,
+                             statement_timeout_seconds=args.statement_timeout_seconds)
                 continue
             process_week(parameters, fiscal_week, dry_run=args.dry_run, restaurant_id=args.restaurant_id,
                          backfill=args.backfill, statement_timeout_seconds=args.statement_timeout_seconds)

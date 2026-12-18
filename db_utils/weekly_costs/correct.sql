@@ -155,15 +155,4 @@ WITH original AS MATERIALIZED (
 )
 SELECT table_name AS "table", previous, proposed, inventory_masks_invoice,
        previous IS DISTINCT FROM proposed AS changed
-FROM proposals p WHERE previous IS DISTINCT FROM proposed
-    OR (table_name = 'weekly_recipe_cost' AND EXISTS (
-        SELECT 1 FROM reporting.weekly_recipe_ingredient_cost line JOIN proposals ingredient
-          ON ingredient.table_name = 'weekly_ingredient_cost'
-         AND ingredient.previous IS DISTINCT FROM ingredient.proposed
-         AND ingredient.previous->>'restaurant_id' = line.restaurant_id::text
-         AND ingredient.previous->>'item_id' = line.item_id::text
-         AND ingredient.previous->'reporting_uom_id' = to_jsonb(line)->'reporting_uom_id'
-        WHERE line.run_id = %(original_run_id)s
-          AND line.restaurant_id::text = p.previous->>'restaurant_id'
-          AND line.recipe_id::text = p.previous->>'recipe_id'))
-ORDER BY table_name, previous::text
+FROM proposals WHERE previous IS DISTINCT FROM proposed

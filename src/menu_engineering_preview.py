@@ -29,7 +29,10 @@ WITH buttons AS MATERIALIZED (
  AND substr(v.menu_name,length({prefix})+1) = ANY(ARRAY[{buttons}])),false) AS matched
  FROM reporting.v_menu_daily v
  WHERE v.restaurant_id={args.store} AND v.year={args.year} AND v.period={args.period}
- AND v.week=ANY({weeks}) AND v.business_date <= DATE '{args.through}'
+ AND v.week=ANY({weeks}) AND v.business_date BETWEEN
+ (SELECT min(c.date) FROM core.calendar c WHERE c.year={args.year}
+  AND c.period={args.period} AND c.week=ANY({weeks}))
+ AND DATE '{args.through}'
 ), ids AS (
  SELECT id FROM buttons WHERE id IS NOT NULL GROUP BY id HAVING bool_and(matched)
 ), filters AS (

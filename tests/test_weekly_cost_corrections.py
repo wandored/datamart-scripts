@@ -35,7 +35,6 @@ class CorrectionPostgresTests(WeeklyCostPostgresTests):
         if inventory:
             self.inventory(9)
         self.run_week()
-        self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
         self.window_definition = self.execute("SELECT pg_get_functiondef('reporting.check_weekly_correction_window(uuid)'::regprocedure)")[0][0]
         self.set_day(16)
 
@@ -152,13 +151,12 @@ class CorrectionPostgresTests(WeeklyCostPostgresTests):
         self.refresh()
         self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")
         self.prepare_correction()
-        # Restaurant 2 originally has no invoice, so its recipe is incomplete.
+        # Restaurant 2 originally uses a company estimate; a new local invoice replaces it.
         self.invoice(5,restaurant=2)
         self.correct(restaurant_id=2)
         self.assertEqual(self.execute('SELECT recipe_cost,recipe_complete FROM reporting.weekly_recipe_cost WHERE restaurant_id=2')[0],(Decimal(10),True))
 
     def test_missing_publication_and_unknown_restaurant(self):
-        self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
         self.window_definition = self.execute("SELECT pg_get_functiondef('reporting.check_weekly_correction_window(uuid)'::regprocedure)")[0][0]
         self.set_day(16)
         with self.assertRaisesRegex(ValueError, 'existing published'):
@@ -209,6 +207,35 @@ class CorrectionPostgresTests(WeeklyCostPostgresTests):
         changes = self.execute('SELECT changes FROM reporting.weekly_cost_corrections')[0][0]
         self.assertEqual([c['table'] for c in changes], ['weekly_ingredient_cost'])
         self.assertTrue(self.correct()['skipped'])
+
+    def test_fallback_correction_keeps_company_donors_when_recipient_filtered(self):
+        self.invoice(4,restaurant=2)
+        self.run_week()
+        self.window_definition = self.execute("SELECT pg_get_functiondef('reporting.check_weekly_correction_window(uuid)'::regprocedure)")[0][0]
+        self.set_day(16)
+        self.execute('UPDATE reporting.test_purchases SET amount=8 WHERE restaurant_id=2')
+        self.correct(restaurant_id=1)
+        self.assertEqual(self.ingredient()[2:],(Decimal(8),'COMPANY_AVERAGE'))
+        self.assertEqual(self.execute('SELECT fallback_restaurant_count,fallback_min_unit_cost FROM reporting.weekly_ingredient_cost WHERE restaurant_id=1'),[(1,Decimal(8))])
+        self.assertEqual(self.execute('SELECT contains_estimated_prices,recipe_cost FROM reporting.weekly_recipe_cost'),[(True,Decimal(16))])
+        self.assertEqual(self.execute('SELECT calculation_version FROM reporting.weekly_cost_corrections'),[(costs.CALCULATION_VERSION,)])
+        self.assertTrue(self.correct(restaurant_id=1)['skipped'])
+        self.invoice(6)
+        self.correct(restaurant_id=1)
+        self.assertEqual(self.ingredient()[2:],(Decimal(6),'INVOICE'))
+        self.assertEqual(self.execute('SELECT contains_estimated_prices FROM reporting.weekly_recipe_cost'),[(False,)])
+        self.assertEqual(self.execute('SELECT fallback_restaurant_count FROM reporting.weekly_ingredient_cost WHERE restaurant_id=1'),[(None,)])
+
+    def test_late_invoice_for_new_donor_key_fills_published_missing_price(self):
+        self.run_week()
+        self.window_definition = self.execute("SELECT pg_get_functiondef('reporting.check_weekly_correction_window(uuid)'::regprocedure)")[0][0]
+        self.set_day(16)
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_ingredient_cost WHERE restaurant_id=2'),[(0,)])
+        self.invoice(7,restaurant=2)
+        self.correct(restaurant_id=1)
+        self.assertEqual(self.ingredient()[2:],(Decimal(7),'COMPANY_AVERAGE'))
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_ingredient_cost WHERE restaurant_id=2'),[(0,)])
+        self.assertTrue(self.correct(restaurant_id=1)['skipped'])
 
 
 def load_tests(loader, tests, pattern):

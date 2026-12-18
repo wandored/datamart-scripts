@@ -159,3 +159,13 @@ order, limitations and validation.
 - `src.update_inventory_templates`: new independent DataMart-V2 writer, registered in `src.run_v2_updates`; uses explicit V2 configuration and `r365.inventory_templates` only.
 - Migration: `db_utils/schema/r365_inventory_templates_migration.sql`. No API child-table writes or legacy archival.
 - Manual operation, complete-export safeguards, confirmed source timezone and validation: [Inventory template sync](inventory-template-sync.md).
+
+## Company ingredient fallback — 2026-12-18
+
+`src/update_weekly_recipe_costs.py` remains an active explicit DataMart-V2 writer.
+Version `weekly-cost-v3-company-average` adds a final UUID/UofM company fallback,
+with shared current-cost calculations and audited corrections. No writer was
+copied or archived. `src/validate_company_average_costs.py` is read-only and manual.
+No runner registration or scheduling is added. Migration and reporting-contract
+extensions are operator-applied; see [deployment](company-average-ingredient-costs.md)
+and [weeks 415/416 validation](company-average-cost-validation.md).

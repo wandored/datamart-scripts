@@ -1,8 +1,9 @@
 -- Set-based costing; the only source precedence policy is in selected_prices.
-WITH restaurants AS MATERIALIZED (
+WITH price_restaurants AS MATERIALIZED (
     SELECT r.id FROM core.restaurants r JOIN r365.locations l ON l.id = r.r365_guid
     WHERE r.active
-      AND (%(restaurant_id)s::integer IS NULL OR r.id = %(restaurant_id)s)
+), restaurants AS MATERIALIZED (
+    SELECT id FROM price_restaurants r WHERE (%(restaurant_id)s::integer IS NULL OR r.id = %(restaurant_id)s)
 ), assignments AS MATERIALIZED (
     SELECT x.restaurant_id, x.toast_menu_item_id, x.r365_menu_item_id, x.r365_pos_item_id,
            CASE WHEN m.is_recipe_assigned IS TRUE THEN m.recipe_id END AS recipe_id, m.name AS menu_name, m.is_active AS menu_active
@@ -23,7 +24,7 @@ WITH restaurants AS MATERIALIZED (
            SUM(p.price_observation_amount)::numeric /
                NULLIF(SUM(p.price_observation_quantity)::numeric, 0) AS unit_cost
     FROM reporting.v_product_purchases_daily p
-    JOIN restaurants r ON r.id = p.restaurant_id
+    JOIN price_restaurants r ON r.id = p.restaurant_id
     WHERE p.date <= %(week_end)s AND p.price_observation_count > 0
     GROUP BY p.restaurant_id, p.item_id, p.reporting_uom_id, p.date
     HAVING SUM(p.price_observation_quantity) > 0 AND SUM(p.price_observation_amount) > 0
@@ -38,7 +39,7 @@ WITH restaurants AS MATERIALIZED (
                 THEN MIN(i.unit_cost_reporting::numeric) END AS unit_cost,
            MIN(i.unit_cost_reporting::numeric) <> MAX(i.unit_cost_reporting::numeric) AS conflict
     FROM reporting.v_inventory_item_valuation i
-    JOIN restaurants r ON r.id = i.restaurant_id
+    JOIN price_restaurants r ON r.id = i.restaurant_id
     WHERE i.business_date <= %(week_end)s AND i.is_approved IS TRUE AND i.is_completed IS TRUE
       AND i.valuation_complete IS TRUE AND i.reporting_conversion_valid IS TRUE
       AND i.inventory_conversion_valid IS TRUE AND i.uncounted_lines = 0
@@ -71,19 +72,12 @@ WITH restaurants AS MATERIALIZED (
              (invoice_unit_cost IS NULL OR inventory_date >= invoice_date) THEN 'INVENTORY'
         WHEN invoice_unit_cost IS NOT NULL THEN 'INVOICE' ELSE 'MISSING' END AS cost_source
     FROM source_prices
-), ingredients AS MATERIALIZED (
-    SELECT *, CASE cost_source WHEN 'INVOICE' THEN invoice_unit_cost
-                              WHEN 'INVENTORY' THEN inventory_unit_cost END AS selected_unit_cost,
-           %(week_end)s::date - CASE cost_source WHEN 'INVOICE' THEN invoice_date
-                                                 WHEN 'INVENTORY' THEN inventory_date END AS price_age_days,
-           CASE WHEN reporting_uom_id IS NULL THEN 'INVALID_REPORTING_UOM'
-                WHEN inventory_conflict THEN 'CONFLICTING_INVENTORY'
-                WHEN cost_source = 'MISSING' THEN 'MISSING_PRICE' ELSE 'COMPLETE' END AS calculation_status
-    FROM selected_prices
+
+-- COMPANY_PRICES
 ), lines AS MATERIALIZED (
     SELECT r.id AS restaurant_id, q.recipe_id, q.item_id, q.item_name,
            q.reporting_uom_id, q.reporting_uom, q.quantity_reporting::numeric,
-           i.selected_unit_cost,
+           i.selected_unit_cost, i.cost_source,
            q.item_calculation_valid IS TRUE AND q.reporting_conversion_valid IS TRUE
              AND q.quantity_reporting IS NOT NULL AND q.quantity_reporting >= 0
              AND q.quantity_reporting < 'Infinity'::float8 AND q.item_id IS NOT NULL
@@ -103,6 +97,7 @@ WITH restaurants AS MATERIALIZED (
 ), recipe_totals AS (
     SELECT r.id AS restaurant_id, m.id AS recipe_id, m.name AS recipe_name,
            c.yield_uom_id AS recipe_yield_uom_id, COALESCE(c.yield_uom, m.yield_uofm) AS recipe_yield_uom,
+           COALESCE(BOOL_OR(l.cost_source = 'COMPANY_AVERAGE'), false) AS contains_estimated_prices,
            COUNT(l.recipe_id) AS ingredient_count,
            COUNT(l.extended_ingredient_cost) AS priced_ingredient_count,
            COUNT(l.recipe_id) - COUNT(l.extended_ingredient_cost) AS missing_ingredient_count,

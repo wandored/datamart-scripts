@@ -179,6 +179,9 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.execute('INSERT INTO core.menu_item_mapping VALUES (1,%s,%s,123)', (UUID(int=301), UUID(int=300)))
         self.execute(Path('db_utils/schema/reporting_weekly_costs_migration.sql').read_text())
         self.execute(Path('db_utils/schema/r365_convert_uom_fast_paths_migration.sql').read_text())
+        self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
+        self.execute(Path('db_utils/schema/reporting_current_costs.sql').read_text())
+        self.execute(Path('db_utils/schema/reporting_company_average_costs_migration.sql').read_text())
         self.refresh()
         # Simulate provenance captured before cutoff; only this isolated fixture changes this state.
         self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")
@@ -223,7 +226,6 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.invoice(4)
         self.run_week()
         history = self.execute('SELECT * FROM reporting.weekly_recipe_cost ORDER BY restaurant_id,recipe_id')
-        self.execute(Path('db_utils/schema/reporting_current_costs.sql').read_text())
         with patch.object(costs, 'load_database_parameters', return_value=self.params), patch.object(current, 'datetime') as clock:
             clock.now.return_value = datetime(2026, 12, 15, 12, tzinfo=NY)
             current.run_module(RunOptions())
@@ -279,12 +281,12 @@ class WeeklyCostPostgresTests(unittest.TestCase):
     def test_future_inventory_excluded(self):
         self.inventory(500, '2026-12-16'); self.run_week(); self.assertIsNone(self.ingredient()[2])
 
-    def test_missing_prices_retained_without_other_restaurant_prices(self):
+    def test_missing_prices_use_single_other_restaurant(self):
         self.invoice(10, restaurant=2)
         summary = self.run_week()
         self.assertEqual(summary['restaurants_processed'], 2)
-        self.assertEqual(self.ingredient()[2:], (None, 'MISSING'))
-        self.assertEqual(self.execute('SELECT recipe_cost,known_subtotal,recipe_complete FROM reporting.weekly_recipe_cost WHERE restaurant_id=1')[0], (None, Decimal(0), False))
+        self.assertEqual(self.ingredient()[2:], (Decimal(10), 'COMPANY_AVERAGE'))
+        self.assertEqual(self.execute('SELECT recipe_cost,known_subtotal,recipe_complete FROM reporting.weekly_recipe_cost WHERE restaurant_id=1')[0], (Decimal(20), Decimal(20), True))
 
     def test_invalid_recipe_conversion_retains_null_full_cost(self):
         self.invoice(4)

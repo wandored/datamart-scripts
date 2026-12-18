@@ -16,11 +16,18 @@ from db_utils.dbconnect import DatabaseConnection
 from db_utils.v2_config import ConfigurationError, load_database_parameters
 from src.weekly_cost_source import LOCK_KEY, SOURCE_SQL, SQL_ROOT
 
-CALCULATION_VERSION = 'weekly-cost-v2-scoped'
+CALCULATION_VERSION = 'weekly-cost-v3-company-average'
 DEFAULT_STATEMENT_TIMEOUT_SECONDS = 300
 FROZEN = 'FROZEN_WEEKLY_SNAPSHOT'
 ESTIMATE = 'CURRENT_RECIPE_HISTORICAL_PRICES'
-CALCULATE_SQL = (SQL_ROOT / 'calculate.sql').read_text()
+
+
+def load_cost_sql(name):
+    return (SQL_ROOT / name).read_text().replace(
+        '\n-- COMPANY_PRICES\n', (SQL_ROOT / 'company_prices.sql').read_text())
+
+
+CALCULATE_SQL = load_cost_sql('calculate.sql')
 SUMMARY_SQL = (SQL_ROOT / 'summary.sql').read_text()
 PUBLISH_SQL = (SQL_ROOT / 'publish.sql').read_text()
 SOURCE_TABLE_LOCK = '''LOCK TABLE r365.recipe_items, r365.ingredients, r365.purchase_items,
@@ -280,7 +287,7 @@ def correct_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
             if not db.fetchone():
                 raise ValueError('Restaurant is absent from the published snapshot')
         params = dict(checked, original_run_id=original['run_id'], restaurant_id=restaurant_id)
-        query = (SQL_ROOT / 'correct.sql').read_text()
+        query = load_cost_sql('correct.sql')
         # Keep PostgreSQL numeric JSON intact for publication; Python floats would lose precision.
         timed_execute(db, 'Correction comparison',
                       "SELECT COALESCE(jsonb_agg(changes) FILTER (WHERE changed), '[]'::jsonb)::text AS changes, "

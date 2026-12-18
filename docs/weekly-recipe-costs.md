@@ -167,9 +167,10 @@ See [daily orchestration](daily-manual-updates.md). No scheduling is added.
 
 ## Prices and completeness
 
-The isolated source-precedence calculation is `selected_prices` in
+The local source-precedence calculation is `selected_prices` in
 `db_utils/weekly_costs/calculate.sql`; change that policy and increment
-`CALCULATION_VERSION` for future weeks. Existing snapshots remain immutable.
+`CALCULATION_VERSION` for future weeks. The shared `company_prices.sql` stage runs
+after local selection and is also used by audited corrections. Existing snapshots remain immutable.
 
 Invoice prices use the latest eligible date no later than Tuesday and combine
 **all vendors on that date** with sum(observation amount) / sum(observation quantity).
@@ -189,7 +190,8 @@ older valid count.
 
 Newer invoice dates win. Inventory wins ties or newer dates. Either source alone
 is sufficient. Both prices/dates remain stored. Neither source means NULL, never
-zero, and no cross-restaurant fallback. Required purchased ingredients are included
+zero. A final company-average fallback now fills otherwise missing prices; see
+[the fallback contract and deployment](company-average-ingredient-costs.md). Required purchased ingredients are included
 even with no observations. Observed items not used in recipes are also retained
 for the Invoice vs Inventory Price Variance report. UofM identity must match;
 missing reporting UofM cannot produce a selected price.

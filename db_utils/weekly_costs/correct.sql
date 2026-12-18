@@ -1,10 +1,15 @@
 -- Set-based costing; the only source precedence policy is in selected_prices.
 WITH original AS MATERIALIZED (
     SELECT * FROM reporting.weekly_cost_runs WHERE run_id = %(original_run_id)s
+), price_restaurants AS MATERIALIZED (
+    SELECT r.id FROM original o
+    CROSS JOIN LATERAL jsonb_to_recordset(o.source_document->'restaurants')
+        AS r(id integer, active boolean, r365_guid uuid)
+    WHERE r.active AND EXISTS (
+        SELECT 1 FROM jsonb_to_recordset(o.source_document->'locations') AS l(id uuid)
+        WHERE l.id=r.r365_guid)
 ), restaurants AS MATERIALIZED (
-    SELECT DISTINCT restaurant_id AS id FROM reporting.weekly_recipe_cost
-    WHERE run_id = %(original_run_id)s
-      AND (%(restaurant_id)s::integer IS NULL OR restaurant_id = %(restaurant_id)s)
+    SELECT id FROM price_restaurants WHERE (%(restaurant_id)s::integer IS NULL OR id = %(restaurant_id)s)
 ), quantities AS MATERIALIZED (
     SELECT q.* FROM original o CROSS JOIN LATERAL jsonb_to_recordset(o.source_document->'quantities')
     AS q(recipe_id uuid, item_id uuid, item_name text, reporting_uom_id uuid, reporting_uom text,
@@ -15,7 +20,7 @@ WITH original AS MATERIALIZED (
            SUM(p.price_observation_amount)::numeric /
                NULLIF(SUM(p.price_observation_quantity)::numeric, 0) AS unit_cost
     FROM reporting.v_product_purchases_daily p
-    JOIN restaurants r ON r.id = p.restaurant_id
+    JOIN price_restaurants r ON r.id = p.restaurant_id
     WHERE p.date <= %(week_end)s AND p.price_observation_count > 0
     GROUP BY p.restaurant_id, p.item_id, p.reporting_uom_id, p.date
     HAVING SUM(p.price_observation_quantity) > 0 AND SUM(p.price_observation_amount) > 0
@@ -31,7 +36,7 @@ WITH original AS MATERIALIZED (
            (i.unit_cost, i.date) IS DISTINCT FROM
              (baseline.invoice_unit_cost, baseline.invoice_date) AS corrected_invoice
     FROM reporting.weekly_ingredient_cost old
-    JOIN restaurants r ON r.id = old.restaurant_id
+    JOIN price_restaurants r ON r.id = old.restaurant_id
     LEFT JOIN invoices i ON i.restaurant_id = old.restaurant_id AND i.item_id = old.item_id
         AND i.reporting_uom_id IS NOT DISTINCT FROM old.reporting_uom_id
     LEFT JOIN LATERAL (
@@ -47,6 +52,17 @@ WITH original AS MATERIALIZED (
                         ORDER BY c.corrected_at, c.correction_id LIMIT 1), to_jsonb(old)))).*
     ) baseline ON true
     WHERE old.run_id = %(original_run_id)s
+    UNION ALL
+    -- Late historical invoices can supply a new donor key. They do not create
+    -- new snapshot rows; proposals below still join only existing recipients.
+    SELECT i.restaurant_id, i.item_id, i.reporting_uom_id, NULL::text, NULL::text,
+           i.unit_cost, i.date, NULL::numeric, NULL::date, false, false
+    FROM invoices i
+    WHERE i.item_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM reporting.weekly_ingredient_cost old
+        WHERE old.run_id=%(original_run_id)s AND old.restaurant_id=i.restaurant_id
+          AND old.item_id=i.item_id
+          AND old.reporting_uom_id IS NOT DISTINCT FROM i.reporting_uom_id)
 ), selected_prices AS MATERIALIZED (
     SELECT *, CASE
         WHEN reporting_uom_id IS NULL THEN 'MISSING'
@@ -55,19 +71,12 @@ WITH original AS MATERIALIZED (
              (invoice_unit_cost IS NULL OR inventory_date >= invoice_date) THEN 'INVENTORY'
         WHEN invoice_unit_cost IS NOT NULL THEN 'INVOICE' ELSE 'MISSING' END AS cost_source
     FROM source_prices
-), ingredients AS MATERIALIZED (
-    SELECT *, CASE cost_source WHEN 'INVOICE' THEN invoice_unit_cost
-                              WHEN 'INVENTORY' THEN inventory_unit_cost END AS selected_unit_cost,
-           %(week_end)s::date - CASE cost_source WHEN 'INVOICE' THEN invoice_date
-                                                 WHEN 'INVENTORY' THEN inventory_date END AS price_age_days,
-           CASE WHEN reporting_uom_id IS NULL THEN 'INVALID_REPORTING_UOM'
-                WHEN inventory_conflict THEN 'CONFLICTING_INVENTORY'
-                WHEN cost_source = 'MISSING' THEN 'MISSING_PRICE' ELSE 'COMPLETE' END AS calculation_status
-    FROM selected_prices
+
+-- COMPANY_PRICES
 ), lines AS MATERIALIZED (
     SELECT old.restaurant_id, old.recipe_id, old.item_id, old.item_name,
            old.reporting_uom_id, old.reporting_uom, old.quantity_reporting,
-           i.selected_unit_cost, old.calculation_valid,
+           i.selected_unit_cost, i.cost_source, old.calculation_valid,
            COALESCE((SELECT BOOL_AND(q.recipe_complete IS TRUE AND q.invalid_component_count = 0)
                      FROM quantities q WHERE q.recipe_id = old.recipe_id), false) AS expansion_valid
     FROM reporting.weekly_recipe_ingredient_cost old JOIN restaurants r ON r.id = old.restaurant_id
@@ -87,6 +96,7 @@ WITH original AS MATERIALIZED (
 ), recipe_totals AS (
     SELECT r.id AS restaurant_id, m.id AS recipe_id, m.name AS recipe_name,
            c.yield_uom_id AS recipe_yield_uom_id, COALESCE(c.yield_uom, m.yield_uofm) AS recipe_yield_uom,
+           COALESCE(BOOL_OR(l.cost_source = 'COMPANY_AVERAGE'), false) AS contains_estimated_prices,
            COUNT(l.recipe_id) AS ingredient_count,
            COUNT(l.extended_ingredient_cost) AS priced_ingredient_count,
            COUNT(l.recipe_id) - COUNT(l.extended_ingredient_cost) AS missing_ingredient_count,
@@ -112,8 +122,15 @@ WITH original AS MATERIALIZED (
            to_jsonb(old) || jsonb_build_object(
              'invoice_unit_cost', n.invoice_unit_cost, 'invoice_date', n.invoice_date,
              'selected_unit_cost', n.selected_unit_cost, 'cost_source', n.cost_source,
+             'fallback_restaurant_count', n.fallback_restaurant_count,
+             'fallback_min_unit_cost', n.fallback_min_unit_cost,
+             'fallback_max_unit_cost', n.fallback_max_unit_cost,
+             'fallback_oldest_price_date', n.fallback_oldest_price_date,
+             'fallback_newest_price_date', n.fallback_newest_price_date,
              'price_age_days', n.price_age_days, 'calculation_status', n.calculation_status) AS proposed,
-           n.corrected_invoice AND n.inventory_unit_cost IS NOT NULL
+           EXISTS (SELECT 1 FROM source_prices s WHERE s.restaurant_id=n.restaurant_id
+             AND s.item_id=n.item_id AND s.reporting_uom_id IS NOT DISTINCT FROM n.reporting_uom_id
+             AND s.corrected_invoice) AND n.inventory_unit_cost IS NOT NULL
              AND n.inventory_date >= n.invoice_date AS inventory_masks_invoice
     FROM ingredients n JOIN reporting.weekly_ingredient_cost old
       ON old.run_id = %(original_run_id)s AND old.restaurant_id = n.restaurant_id
@@ -122,6 +139,7 @@ WITH original AS MATERIALIZED (
     SELECT 'weekly_recipe_cost', to_jsonb(old), to_jsonb(old) || jsonb_build_object(
         'priced_ingredient_count', n.priced_ingredient_count, 'missing_ingredient_count', n.missing_ingredient_count,
         'known_subtotal', n.known_subtotal, 'recipe_cost', n.recipe_cost,
+        'contains_estimated_prices', n.contains_estimated_prices,
         'recipe_complete', n.recipe_complete, 'calculation_status', n.calculation_status), false
     FROM recipes n JOIN reporting.weekly_recipe_cost old
       ON old.run_id = %(original_run_id)s AND old.restaurant_id = n.restaurant_id AND old.recipe_id = n.recipe_id

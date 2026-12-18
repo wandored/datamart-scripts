@@ -30,6 +30,8 @@ REGISTRY = (
     ModuleSpec('weekly-recipe-costs', 'Weekly Recipe Costs', 'src.update_weekly_recipe_costs', 10),
     ModuleSpec('update-recipe-csvs', 'Recipe CSV Update', 'src.update_recipe_csvs', 20),
     ModuleSpec('update-menu-csvs', 'Menu CSV Update', 'src.update_menu_csvs', 30),
+    ModuleSpec('update-inventory-templates', 'Inventory Template CSV Update',
+               'src.update_inventory_templates', 35),
     ModuleSpec('menu-mapping', 'Menu Mapping', 'src.menu-mapping', 40,
                reports=(MENU_REPORT,)),
     ModuleSpec('budget-update', 'Budget Update', 'src.budget-update', 50, enabled=False),

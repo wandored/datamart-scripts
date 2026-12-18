@@ -153,3 +153,9 @@ Recipe refresh and frozen weekly publication/correction policies are preserved.
 Empty menu/POS CSVs now abort before connecting. See
 [daily manual utility](daily-manual-updates.md) for verified sources, execution
 order, limitations and validation.
+
+## Inventory template CSV master
+
+- `src.update_inventory_templates`: new independent DataMart-V2 writer, registered in `src.run_v2_updates`; uses explicit V2 configuration and `r365.inventory_templates` only.
+- Migration: `db_utils/schema/r365_inventory_templates_migration.sql`. No API child-table writes or legacy archival.
+- Manual operation, complete-export safeguards, confirmed source timezone and validation: [Inventory template sync](inventory-template-sync.md).

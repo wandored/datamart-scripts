@@ -148,6 +148,9 @@ class CorrectionPostgresTests(WeeklyCostPostgresTests):
         self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections')[0][0],1)
 
     def test_missing_price_becomes_complete(self):
+        self.assign_recipe(self.recipe, restaurant=2)
+        self.refresh()
+        self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")
         self.prepare_correction()
         # Restaurant 2 originally has no invoice, so its recipe is incomplete.
         self.invoice(5,restaurant=2)

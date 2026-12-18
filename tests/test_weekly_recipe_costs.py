@@ -134,7 +134,8 @@ class WeeklyCostPostgresTests(unittest.TestCase):
           INSERT INTO core.restaurants VALUES (4,true,'00000000-0000-0000-0000-000000000004');
           CREATE TABLE core.menu_item_mapping (restaurant_id int, toast_menu_item_id uuid,
             r365_menu_item_id uuid, r365_pos_item_id bigint);
-          CREATE TABLE r365.menu_items (id uuid, recipe_id uuid, name text, is_active boolean);
+          CREATE TABLE r365.menu_items (id uuid, recipe_id uuid, name text, is_active boolean,
+            is_recipe_assigned boolean DEFAULT true);
           CREATE TABLE r365.purchase_items (id uuid PRIMARY KEY, name text, reporting_uom_id uuid);
           CREATE TABLE reporting.test_purchases (restaurant_id int, item_id uuid, reporting_uom_id uuid,
             date date, amount numeric, quantity numeric, eligible boolean DEFAULT true);
@@ -182,6 +183,11 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         # Simulate provenance captured before cutoff; only this isolated fixture changes this state.
         self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")
 
+    def assign_recipe(self, recipe, restaurant=1):
+        menu, button = uuid4(), uuid4()
+        self.execute("INSERT INTO r365.menu_items (id,recipe_id,name,is_active,is_recipe_assigned) VALUES (%s,%s,'Assigned',true,true)", (menu, recipe))
+        self.execute('INSERT INTO core.menu_item_mapping VALUES (%s,%s,%s,123)', (restaurant, button, menu))
+
     def execute(self, query, params=None):
         with self.conn.cursor() as cur:
             cur.execute(query, params)
@@ -210,6 +216,28 @@ class WeeklyCostPostgresTests(unittest.TestCase):
     def ingredient(self):
         return self.execute('SELECT invoice_unit_cost,inventory_unit_cost,selected_unit_cost,cost_source '
                             'FROM reporting.weekly_ingredient_cost WHERE restaurant_id=1')[0]
+
+    def test_current_cost_refresh_is_atomic_and_preserves_weekly_history(self):
+        from src import update_current_costs as current
+        from src.maintenance_results import RunOptions
+        self.invoice(4)
+        self.run_week()
+        history = self.execute('SELECT * FROM reporting.weekly_recipe_cost ORDER BY restaurant_id,recipe_id')
+        self.execute(Path('db_utils/schema/reporting_current_costs.sql').read_text())
+        with patch.object(costs, 'load_database_parameters', return_value=self.params), patch.object(current, 'datetime') as clock:
+            clock.now.return_value = datetime(2026, 12, 15, 12, tzinfo=NY)
+            current.run_module(RunOptions())
+            self.assertEqual(self.execute('SELECT recipe_cost,as_of_date FROM reporting.current_recipe_cost'), [(Decimal(8), date(2026, 12, 15))])
+            self.assertEqual(self.execute('SELECT count(DISTINCT run_id) FROM (SELECT run_id FROM reporting.current_recipe_cost UNION ALL SELECT run_id FROM reporting.current_ingredient_cost) batches'), [(1,)])
+            original = self.execute('SELECT * FROM reporting.current_recipe_cost')
+            self.execute("ALTER TABLE reporting.current_recipe_cost ADD CONSTRAINT reject_refresh CHECK (recipe_cost < 10)")
+            self.execute('UPDATE reporting.test_purchases SET amount=10 WHERE restaurant_id=1')
+            ingredients = self.execute('SELECT * FROM reporting.current_ingredient_cost')
+            with self.assertRaises(psycopg2.IntegrityError):
+                current.run_module(RunOptions())
+            self.assertEqual(self.execute('SELECT * FROM reporting.current_recipe_cost'), original)
+            self.assertEqual(self.execute('SELECT * FROM reporting.current_ingredient_cost'), ingredients)
+        self.assertEqual(self.execute('SELECT * FROM reporting.weekly_recipe_cost ORDER BY restaurant_id,recipe_id'), history)
 
     def test_same_day_weighting_latest_eligible_and_future_exclusion(self):
         self.invoice(2, '2026-12-14'); self.invoice(4, quantity=1); self.invoice(8, quantity=3)
@@ -274,6 +302,7 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.invoice(3)
         self.execute("INSERT INTO r365.recipe_items (id,name,yield_qty,yield_uofm) VALUES (%s,'Nested',4,'Each')", (UUID(int=201),))
         self.execute("INSERT INTO r365.ingredients (recipe,item,qty,uofm,yield_percent) VALUES ('Nested','Recipe',8,'Each',100)")
+        self.assign_recipe(UUID(int=201))
         self.refresh(); self.run_week(backfill=True)
         self.assertEqual(self.execute("SELECT recipe_cost FROM reporting.weekly_recipe_cost WHERE restaurant_id=1 AND recipe_name='Nested'")[0][0], Decimal(12))
 
@@ -339,6 +368,7 @@ class WeeklyCostPostgresTests(unittest.TestCase):
 
     def test_no_components_recipe_is_incomplete_and_still_included(self):
         self.execute("INSERT INTO r365.recipe_items (id,name,yield_qty,yield_uofm) VALUES (%s,'Empty',1,'Each')", (UUID(int=202),))
+        self.assign_recipe(UUID(int=202))
         self.refresh(); self.run_week(backfill=True)
         self.assertEqual(self.execute("SELECT recipe_cost,calculation_status FROM reporting.weekly_recipe_cost WHERE recipe_name='Empty' AND restaurant_id=1")[0], (None, 'MISSING_INGREDIENTS'))
 

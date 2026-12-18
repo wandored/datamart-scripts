@@ -26,4 +26,3 @@ FROM filters f CROSS JOIN LATERAL reporting.menu_engineering_dashboard(
  1,2026,13,DATE '2026-12-15',ARRAY[1, 2],f.excluded) d
 WHERE d.row_kind IN ('CATEGORY','SUBTOTAL')
 ORDER BY d.row_kind DESC,d.sales DESC;
-

@@ -43,11 +43,12 @@ The legacy `src.menu-item-map` command is archived at
 
 ## Source data and reports
 
-The mapping step supplements `toast.menu_items` with distinct top-level, current,
-nonvoid `toast.selections` item GUIDs/names absent from the catalog. Stale catalog
-coverage is reported explicitly; sold-item discovery does not repair ingestion or
-discover new unsold items. No Toast source tables are written. See the
-[verified regression diagnosis](daily-manual-updates.md#regression-diagnosis-and-validation).
+The mapping step uses current `toast.menu_items` catalog records. Historical
+sales for GUIDs absent from that catalog do not create mapping candidates or
+Category 2 findings, so inactive Toast items are ignored. Stale catalog coverage
+is reported explicitly because missing configuration ingestion can hide active
+items. No Toast source tables are written. See the
+[regression diagnosis](daily-manual-updates.md#regression-diagnosis-and-validation).
 
 The mapping step links each restaurant-scoped Toast menu-item UUID to the
 concept-level R365 menu-item UUID and numeric POS item ID. It reads imported

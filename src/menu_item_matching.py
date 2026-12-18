@@ -182,23 +182,6 @@ def read_sources(db):
         ORDER BY item.restaurant_id, item.id, restaurant.id
     ''')
     toast_items = list(db.fetchall())
-    # Configuration ingestion may lag behind sales. Use real item GUIDs, never
-    # selection GUIDs, and exclude modifiers and voids. No date window: unresolved
-    # items must remain visible even after they stop selling.
-    db.execute('''
-        SELECT DISTINCT restaurant.id AS restaurant_id, sale.restaurant_id AS toast_restaurant_id,
-               sale.item_id AS toast_menu_item_id, sale.display_name AS toast_name,
-               restaurant.concept, restaurant.r365_guid
-        FROM toast.selections sale
-        JOIN core.restaurants restaurant ON restaurant.toast_guid = sale.restaurant_id
-        WHERE sale.parent_selection_id IS NULL AND sale.item_id IS NOT NULL
-          AND sale.is_current AND NOT COALESCE(sale.voided, FALSE)
-          AND NULLIF(BTRIM(sale.display_name), '') IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM toast.menu_items item
-                          WHERE item.restaurant_id = sale.restaurant_id AND item.id = sale.item_id)
-        ORDER BY toast_restaurant_id, toast_menu_item_id, toast_name, restaurant_id
-    ''')
-    toast_items.extend(db.fetchall())
     db.execute('''
         SELECT id, name, is_active, recipe_id, is_recipe_assigned, category_1, category_2, category_3
         FROM r365.menu_items ORDER BY id
@@ -248,8 +231,8 @@ def source_warnings(db):
     stale = [row for row in db.fetchall() if row['synced_at'] is None or row['stale']]
     if stale:
         return [f'Toast catalog is missing or over two days old at {len(stale)} active restaurants. '
-                'Sales supplement sold items only; refresh upstream Toast configuration ingestion '
-                'to discover unsold new items and catalog renames.']
+                'Refresh upstream Toast configuration ingestion before treating '
+                'the catalog as complete.']
     return []
 
 

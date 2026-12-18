@@ -107,26 +107,21 @@ Existing mappings never suppress unresolved findings on subsequent runs.
 Sources verified against DataMart-V2:
 
 - `toast.menu_items`: restaurant-scoped item UUID, name, `last_synced_at`.
-- `toast.selections`: real `item_id`, `display_name`, `restaurant_id`,
-  `parent_selection_id`, `is_current`, and `voided`.
 - `core.restaurants`: Toast/R365 restaurant links and concept.
 - `r365.menu_items`: UUID, active flag, Category 2 and recipe linkage from MenuItems.
 - `r365.pos_items`: numeric `pos_item_id`, `pos_item_name`, and text `menu_item`.
 - `core.menu_item_mapping`: primary key `(restaurant_id, toast_menu_item_id)`.
 
-Top-level, current, nonvoid Toast sales supplement GUIDs absent from the catalog.
-Repeated sales collapse to distinct restaurant/item/name records; modifiers and
-selection GUIDs are never substituted for item GUIDs. Multiple names for a missing
-catalog GUID remain ambiguous rather than being guessed. No rolling sales window
-is used, so a sold item cannot silently disappear just because it stopped selling.
-The historical lookup can take several minutes on production volume; mapping SQL
-is bounded to 300 seconds per statement. The runner prints progress every 15 seconds.
+Only current Toast catalog items enter matching. Historical sales for items absent
+from `toast.menu_items` do not create candidates, including inactive Cheese Mash
+and Rentals. Mapping SQL is bounded to 300 seconds per statement. The runner
+prints progress every 15 seconds.
 
 An empty Toast or R365 menu source, query failure, or timeout produces an unavailable
 report, not a zero count. Missing or over-two-day-old catalog coverage at active
 restaurants generates a warning. This threshold is a diagnostic, not an inference
-that ingestion succeeded. Sales cannot discover unsold new items or repair catalog
-renames; upstream Toast configuration ingestion must still be refreshed.
+that ingestion succeeded. Refresh upstream Toast configuration ingestion before
+treating a clean report as complete.
 
 Reports (overwritten after successful source reads):
 
@@ -150,11 +145,13 @@ Read-only inspection on December 16, 2026 found:
 
 The old discovery queried Toast directly. The newer matcher relied exclusively
 on the stale catalog. Separately, the old runner's fail-fast costing step could
-prevent the entire menu report. The revised read-only production preview identified
-the pie plus three other category exceptions, inspecting 60,941 Toast identities.
+prevent the entire menu report. A December 16 read-only preview with historical
+sales supplementation identified the pie plus three other category exceptions,
+inspecting 60,941 Toast identities. The current matcher again uses only the Toast
+catalog, so this historical example does not describe current source coverage.
 No production writes, migrations or ingestion changes were performed.
 
-Illustrative standard output (showing one of the verified findings):
+Historical standard output from that preview (showing one verified finding):
 
 ```text
 [1/2] Menu CSV Update: starting

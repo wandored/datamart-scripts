@@ -159,3 +159,12 @@ order, limitations and validation.
 - `src.update_inventory_templates`: new independent DataMart-V2 writer, registered in `src.run_v2_updates`; uses explicit V2 configuration and `r365.inventory_templates` only.
 - Migration: `db_utils/schema/r365_inventory_templates_migration.sql`. No API child-table writes or legacy archival.
 - Manual operation, complete-export safeguards, confirmed source timezone and validation: [Inventory template sync](inventory-template-sync.md).
+
+### B.6.19 — Manual execution monitoring
+
+`src/maintenance_monitoring.py` is a new opt-in V2 metadata writer used only by
+`src.run_v2_updates`. The confirmed target is `datamart` via the existing secure
+V2 loader, with explicit parameters and a separate bounded monitoring connection.
+It writes only existing `monitoring.etl_runs` and `monitoring.etl_job_runs` records.
+No schema/grant changes, legacy fallback, module transaction changes, scheduling,
+or production execution are included. See [manual monitoring](manual-maintenance-monitoring.md).

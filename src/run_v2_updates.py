@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import io
 import logging
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -18,6 +19,7 @@ from time import perf_counter
 
 from src.maintenance_registry import REGISTRY
 from src.maintenance_results import ModuleResult, RunOptions
+from src.maintenance_monitoring import MaintenanceMonitor
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Retained for callers inspecting the historical module list.
@@ -92,7 +94,7 @@ def execute_module(spec, options):
     return result
 
 
-def run_modules(specs, options, execute=None):
+def run_modules(specs, options, execute=None, *, monitoring=None):
     execute = execute or execute_module
     results = {}
     for index, spec in enumerate(specs, 1):
@@ -101,9 +103,14 @@ def run_modules(specs, options, execute=None):
                    if dep not in results or results[dep].status not in ('SUCCESS', 'WARNING')]
         if blocked:
             result = ModuleResult(spec.identifier, 'SKIPPED', errors=[
-                'Required upstream module did not complete: ' + ', '.join(blocked)])
+                'Required upstream module did not complete: ' + ', '.join(blocked)],
+                outcome_code='DEPENDENCY_BLOCKED')
         else:
+            if monitoring is not None:
+                monitoring.start_job(index)
             result = execute(spec, replace(options, previous_results=results.copy()))
+        if monitoring is not None:
+            monitoring.finish_job(index, result)
         results[spec.identifier] = result
         print(f'[{index}/{len(specs)}] {spec.display_name:<26} {result.status:<8} '
               f'{result.duration_seconds:.1f}s', flush=True)
@@ -222,21 +229,30 @@ def main(argv=None):
     print(f'Started: {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %Z}')
     key = hashlib.sha256(str(PROJECT_ROOT).encode()).hexdigest()[:16]
     lock_path = Path(tempfile.gettempdir()) / f'datamart-v2-maintenance-{key}.lock'
-    with lock_path.open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print('Another daily maintenance run is active; menu report could not be generated.')
-            return 1
-        try:
-            results = run_modules(specs, options)
-        except KeyboardInterrupt:
-            print('Canceled. Earlier module transactions remain committed; report incomplete.')
-            return 130
-        status = render_results(specs, results, perf_counter() - started)
-        if args.freeze and results['weekly-recipe-costs'].status == 'SKIPPED':
-            return 1
-        return status
+    monitoring = MaintenanceMonitor(
+        specs,
+        enabled=(os.environ.get('DATAMART_MAINTENANCE_MONITORING') == '1'
+                 and not args.dry_run and not args.validate_schema))
+    with monitoring.track():
+        with lock_path.open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                monitoring.abort('failed', 'LOCK_UNAVAILABLE')
+                print('Another daily maintenance run is active; menu report could not be generated.')
+                return 1
+            monitoring.start_run()
+            try:
+                results = run_modules(specs, options, monitoring=monitoring)
+            except KeyboardInterrupt:
+                monitoring.abort('interrupted', 'INTERRUPTED')
+                print('Canceled. Earlier module transactions remain committed; report incomplete.')
+                return 130
+            status = render_results(specs, results, perf_counter() - started)
+            if args.freeze and results['weekly-recipe-costs'].status == 'SKIPPED':
+                status = 1
+            monitoring.finish_run(status)
+            return status
 
 
 if __name__ == '__main__':

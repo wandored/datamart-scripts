@@ -24,6 +24,8 @@ class ModuleResult:
     warnings: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     findings: list = field(default_factory=list)
+    # Optional controlled classification; never an exception or diagnostic message.
+    outcome_code: str | None = None
 
 
 @dataclass(frozen=True)

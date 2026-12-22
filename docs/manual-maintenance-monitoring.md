@@ -49,7 +49,8 @@ Each monitored invocation generates one Python UUID and records:
 - `runner='datamart-scripts'`
 - `schedule_name='manual-maintenance'`
 - `trigger_kind='manual'`
-- timezone-aware UTC `requested_at`, captured at runner entry
+- timezone-aware UTC `requested_at`, captured during protected monitoring
+  initialization after argument validation and final workflow selection
 - `expected_jobs=len(resolved_modules)`, never an estimate or zero
 
 The final registry/workflow order determines 1-based job positions and canonical
@@ -126,9 +127,20 @@ apply only to the monitoring connection. Modules retain their own connections,
 transactions and timeouts. Network/OS failures and uninterruptible I/O can still
 limit best-effort cleanup; this is not a guaranteed process-level wall-clock bound.
 
-On configuration, connection, INSERT, UPDATE, row-count or COMMIT failure,
+UUID creation, timestamp generation, outcome classification and lifecycle state
+updates are inside the monitoring-only failure boundary, not just the SQL calls.
+Disabled monitoring returns before those operations; it creates no UUID, reads
+no monitoring timestamp and does not inspect module outcomes. Cleanup still
+releases already-open monitoring resources and restores its own signal handler
+if monitoring was disabled during an invocation. Maintenance work is never
+executed inside this exception-isolation boundary, and `KeyboardInterrupt`,
+`SystemExit` and SIGTERM are not swallowed as ordinary monitoring errors.
+
+On ordinary initialization, classification, timestamp, configuration, connection,
+INSERT, UPDATE, row-count or COMMIT failure,
 monitoring rolls back where possible, closes its resources, emits one sanitized
-warning with the run UUID and a fixed stage name, and disables further writes for
+warning with the run UUID (or `unavailable` if UUID generation failed) and a fixed
+stage name, and disables further writes for
 that invocation. It does not reconnect or retry. Maintenance execution, reporting,
 ordering, dependency decisions and return codes are unaffected. No parent success
 is written after a lost transition. A failed COMMIT can have an uncertain outcome;
@@ -163,6 +175,9 @@ A separate PostgreSQL manual-maintenance reporting contract should distinguish
 legitimate skips using the controlled codes above, retain dependency failures as
 failures, and filter `runner='datamart-scripts'`. Open records may represent a live
 run, a crash or lost monitoring; do not silently rewrite them based on age alone.
+Legitimate manual skips must be evaluated separately from automated ETL
+completeness reporting. Do not apply an automated expectation that every selected
+job must succeed to an optional or ineligible manual step.
 
 ## Verification and acceptance
 
@@ -170,6 +185,12 @@ Read-only pgAdmin queries are in
 [manual-maintenance-monitoring.sql](sql/manual-maintenance-monitoring.sql).
 Every query filters the manual runner, preventing ingestion records from being
 mistaken for manual maintenance. Detailed metrics remain console-only.
+In pgAdmin, highlight any complete individual SELECT statement and execute it
+independently; include the entire `WITH ... SELECT` block for the recent-run
+module query. The SELECTs are read-only without the enclosing BEGIN/ROLLBACK.
+Executing the full script instead uses an explicit read-only transaction and
+ends with ROLLBACK. If only BEGIN was executed, finish that transaction with
+ROLLBACK when done.
 
 Recommended production verification sequence, performed separately by an operator:
 
@@ -207,12 +228,14 @@ is test infrastructure, not a migration. Stop the disposable server after testin
 Validated on `feature/manual-maintenance-monitoring` against `origin/main`
 `24fefc4`, using the existing Python 3.14 virtual environment:
 
-- Monitoring unit/runner suite: **22 tests passed**, including a real subprocess
-  SIGTERM exit check. No maintenance modules performed live work.
+- Monitoring unit/runner suite: **29 tests passed**, including a real subprocess
+  SIGTERM exit check, UUID/clock/classification failure isolation, disabled
+  lifecycle no-ops, continued module ordering and unchanged successful/failed
+  exit codes. No maintenance modules performed live work.
 - Disposable PostgreSQL **18.7**: **7 tests passed**, including the exact supplied
   skipped-after-start constraint, pre-lock failure, interruption, transaction
   independence in both directions, and parsing/execution of all verification SQL.
-- Full offline suite: **591 tests run, 83 skipped, 3 errors**. The same three errors
+- Full offline suite: **598 tests run, 83 skipped, 3 errors**. The same three errors
   reproduce with the same offline harness on unmodified `origin/main` (562 tests,
   76 skipped). They are existing regressions, not a passing full-suite claim:
   `test_bonus_card_redemption.test_empty_redemption_export` raises on converting

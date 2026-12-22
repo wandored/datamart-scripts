@@ -2,11 +2,12 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import wraps
 import os
 import signal
 import sys
 import threading
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from db_utils.dbconnect import DatabaseConnection
 from db_utils.v2_config import load_database_parameters
@@ -14,6 +15,21 @@ from db_utils.v2_config import load_database_parameters
 
 class Terminated(BaseException):
     """Unwind Python cleanup before re-delivering the default SIGTERM."""
+
+
+def best_effort(stage):
+    """Protect monitoring work only, never the maintenance body or BaseExceptions."""
+    def decorate(method):
+        @wraps(method)
+        def guarded(self, *args, **kwargs):
+            if not self.enabled:
+                return
+            try:
+                return method(self, *args, **kwargs)
+            except Exception:
+                self.disable(stage)
+        return guarded
+    return decorate
 
 
 def outcome(result):
@@ -33,31 +49,35 @@ def outcome(result):
 
 
 class MaintenanceMonitor:
-    def __init__(self, specs, requested_at, *, enabled=False):
+    def __init__(self, specs, requested_at=None, *, enabled=False):
         self.enabled = enabled and bool(specs)
-        self.run_id = uuid4() if self.enabled else None
-        self.specs = tuple(specs)
+        self.run_id = None
+        self.specs = specs
         self.requested_at = requested_at
         self.last_at = requested_at
         self.db = None
         self.ready = False
         self.parent_status = 'waiting'
-        self.jobs = {i: 'pending' for i, _ in enumerate(specs, 1)}
+        self.jobs = {}
 
     def now(self):
+        if not self.enabled:
+            return
         # Wall-clock corrections must not produce nonchronological transitions.
-        self.last_at = max(self.last_at, datetime.now(timezone.utc))
+        at = datetime.now(timezone.utc)
+        self.last_at = max(self.last_at, at) if self.last_at is not None else at
         return self.last_at
 
     def close(self):
-        if self.db is not None:
-            for resource in (self.db.cur, self.db.conn):
-                if resource is not None:
-                    try:
+        db, self.db = self.db, None
+        if db is not None:
+            for name in ('cur', 'conn'):
+                try:
+                    resource = getattr(db, name)
+                    if resource is not None:
                         resource.close()
-                    except Exception:
-                        pass
-            self.db = None
+                except Exception:
+                    pass
 
     def rollback(self):
         if self.db is not None:
@@ -67,11 +87,13 @@ class MaintenanceMonitor:
                 pass
 
     def disable(self, stage):
+        if not self.enabled:
+            return
+        self.enabled = False
         self.rollback()
         self.close()
-        self.enabled = False
         try:
-            print(f'WARNING: Maintenance monitoring disabled; run_id={self.run_id}; '
+            print(f'WARNING: Maintenance monitoring disabled; run_id={self.run_id or "unavailable"}; '
                   f'stage={stage}. Execution history may be incomplete.', file=sys.stderr)
         except Exception:
             pass
@@ -95,7 +117,16 @@ class MaintenanceMonitor:
         if self.db.cur.rowcount != 1:
             raise RuntimeError('Unexpected monitoring row count')
 
+    @best_effort('initialize')
     def initialize(self):
+        run_id = uuid4()
+        if not isinstance(run_id, UUID):
+            raise ValueError('Monitoring requires a valid UUID')
+        self.run_id = run_id
+        self.specs = tuple(self.specs)
+        self.jobs = {i: 'pending' for i, _ in enumerate(self.specs, 1)}
+        if self.requested_at is None:
+            self.requested_at = self.now()
         def insert():
             parameters = {**load_database_parameters(), 'connect_timeout': 5,
                           'options': '-c statement_timeout=5000 -c lock_timeout=1000 '
@@ -115,6 +146,7 @@ class MaintenanceMonitor:
                              (self.run_id, position, spec.identifier, 'pending'))
         self.ready = self.write('initialize', insert)
 
+    @best_effort('run-start')
     def start_run(self):
         at = self.now()
         if self.write('run-start', lambda: self.execute('''UPDATE monitoring.etl_runs
@@ -122,6 +154,7 @@ class MaintenanceMonitor:
                 ('running', at, self.run_id, 'waiting'))):
             self.parent_status = 'running'
 
+    @best_effort('job-start')
     def start_job(self, position):
         at = self.now()
         if self.write('job-start', lambda: self.execute('''UPDATE monitoring.etl_job_runs
@@ -137,6 +170,7 @@ class MaintenanceMonitor:
             WHERE run_id=%s AND position=%s AND status=%s''',
                      (status, code, at, status, self.run_id, position, self.jobs[position]))
 
+    @best_effort('job-finish')
     def finish_job(self, position, result):
         status, code = outcome(result)
         at = self.now()
@@ -147,6 +181,7 @@ class MaintenanceMonitor:
         self.execute('''UPDATE monitoring.etl_runs SET status=%s, finished_at=%s
             WHERE run_id=%s AND status=%s''', (status, at, self.run_id, self.parent_status))
 
+    @best_effort('run-finish')
     def finish_run(self, exit_code):
         status = 'failed' if exit_code else 'success'
         at = self.now()
@@ -157,6 +192,7 @@ class MaintenanceMonitor:
         if self.write('run-finish', finish):
             self.parent_status = status
 
+    @best_effort('run-abort')
     def abort(self, status, code):
         if not self.ready or self.parent_status not in ('waiting', 'running'):
             return
@@ -171,6 +207,22 @@ class MaintenanceMonitor:
                          for p, s in self.jobs.items()}
             self.parent_status = status
 
+    @best_effort('signal-setup')
+    def install_sigterm(self, handler):
+        if (threading.current_thread() is threading.main_thread()
+                and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL):
+            signal.signal(signal.SIGTERM, handler)
+            return True
+        return False
+
+    def restore_sigterm(self, handler):
+        # Restoration is necessary even if monitoring was disabled mid-run.
+        try:
+            if signal.getsignal(signal.SIGTERM) is handler:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        except Exception:
+            self.disable('signal-restore')
+
     @contextmanager
     def track(self):
         """Restore default signal semantics after bounded best-effort cleanup."""
@@ -181,13 +233,7 @@ class MaintenanceMonitor:
             raise Terminated()
         try:
             try:
-                if (self.enabled and threading.current_thread() is threading.main_thread()
-                        and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL):
-                    try:
-                        signal.signal(signal.SIGTERM, terminate)
-                        installed = True
-                    except (OSError, ValueError):
-                        self.disable('signal-setup')
+                installed = self.install_sigterm(terminate)
                 self.initialize()
                 yield self
             except (KeyboardInterrupt, Terminated):
@@ -198,8 +244,8 @@ class MaintenanceMonitor:
                 raise
             finally:
                 self.close()
-                if installed and signal.getsignal(signal.SIGTERM) is terminate:
-                    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                if installed:
+                    self.restore_sigterm(terminate)
         except Terminated:
             os.kill(os.getpid(), signal.SIGTERM)
             raise

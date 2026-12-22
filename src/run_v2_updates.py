@@ -4,7 +4,7 @@ import argparse
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime
 import fcntl
 import hashlib
 import importlib
@@ -189,7 +189,6 @@ def workflow(args, specs):
 
 
 def main(argv=None):
-    requested_at = datetime.now(timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--validate-schema', action='store_true')
@@ -231,7 +230,7 @@ def main(argv=None):
     key = hashlib.sha256(str(PROJECT_ROOT).encode()).hexdigest()[:16]
     lock_path = Path(tempfile.gettempdir()) / f'datamart-v2-maintenance-{key}.lock'
     monitoring = MaintenanceMonitor(
-        specs, requested_at,
+        specs,
         enabled=(os.environ.get('DATAMART_MAINTENANCE_MONITORING') == '1'
                  and not args.dry_run and not args.validate_schema))
     with monitoring.track():

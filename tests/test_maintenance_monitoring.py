@@ -446,3 +446,168 @@ with patch.object(monitoring, 'load_database_parameters', return_value={}), \\
             directory.__truediv__.return_value.exists.return_value = False
             result = templates.run_module(RunOptions())
         self.assertEqual((result.status, result.outcome_code), ('SKIPPED', 'OPTIONAL_INPUT_MISSING'))
+
+    def test_uuid_failure_does_not_change_workflow_or_exit_code(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                self.db.__init__()
+                self.execute.reset_mock()
+                self.errors.seek(0)
+                self.errors.truncate()
+                names = []
+                def execute(spec, options):
+                    names.append(spec.identifier)
+                    return ModuleResult(spec.identifier, 'FAILED' if failed and len(names) == 1 else 'SUCCESS')
+                self.execute.side_effect = execute
+                # Independent modules remain eligible even when the first fails.
+                args = ['--only', 'weekly-recipe-costs,update-menu-csvs,menu-mapping']
+                with patch.object(monitoring, 'uuid4', side_effect=OSError('private entropy failure')) as uuid:
+                    self.assertEqual(runner.main(args), int(failed))
+                uuid.assert_called_once()
+                self.assertEqual(names, ['weekly-recipe-costs', 'update-menu-csvs', 'menu-mapping'])
+                self.assertEqual(self.db.statements, [])
+                self.config.assert_not_called()
+                self.factory.assert_not_called()
+                self.assertEqual(self.errors.getvalue().count('WARNING:'), 1)
+                self.assertIn('run_id=unavailable; stage=initialize', self.errors.getvalue())
+                self.assertNotIn('private', self.errors.getvalue())
+                self.assertIn('EXECUTION SUMMARY', self.output.getvalue())
+
+    def test_disabled_lifecycle_is_no_op(self):
+        with patch.object(monitoring, 'uuid4', side_effect=OSError('must not generate UUID')) as uuid, \
+                patch.object(monitoring, 'datetime') as clock, \
+                patch.object(monitoring, 'outcome', side_effect=RuntimeError('must not classify')) as classify, \
+                patch.object(monitoring.signal, 'getsignal') as get_signal:
+            clock.now.side_effect = RuntimeError('must not read clock')
+            monitor = monitoring.MaintenanceMonitor(REGISTRY, enabled=False)
+            with monitor.track():
+                monitor.initialize()
+                monitor.start_run()
+                monitor.start_job(1)
+                monitor.finish_job(1, ModuleResult('irrelevant'))
+                monitor.finish_run(0)
+                monitor.abort('failed', 'MODULE_FAILED')
+                self.assertIsNone(monitor.now())
+            with patch.dict(os.environ, {'DATAMART_MAINTENANCE_MONITORING': '0'}):
+                self.assertEqual(runner.main(['--menu-item']), 0)
+            uuid.assert_not_called()
+            clock.now.assert_not_called()
+            classify.assert_not_called()
+            get_signal.assert_not_called()
+        self.config.assert_not_called()
+        self.factory.assert_not_called()
+        self.assertEqual(len(self.executed), 3)
+        self.assertFalse(self.errors.getvalue())
+
+    def test_initial_monitoring_timestamp_failure_never_connects(self):
+        with patch.object(monitoring, 'datetime') as clock:
+            clock.now.side_effect = OSError('private clock failure')
+            self.assertEqual(runner.main(['--menu-item']), 0)
+            clock.now.assert_called_once()
+        self.config.assert_not_called()
+        self.factory.assert_not_called()
+        self.assertEqual(len(self.executed), 3)
+        self.assertEqual(self.errors.getvalue().count('WARNING:'), 1)
+        self.assertIn('stage=initialize', self.errors.getvalue())
+        self.assertNotIn('private', self.errors.getvalue())
+
+    def test_early_timestamp_and_classification_failures_preserve_order_and_exits(self):
+        for failing_helper in ('now', 'outcome'):
+            for failed in (False, True):
+                with self.subTest(helper=failing_helper, failed=failed):
+                    self.db.__init__()
+                    self.errors.seek(0)
+                    self.errors.truncate()
+                    names = []
+                    def execute(spec, options):
+                        self.assertFalse(self.db.dirty)
+                        names.append(spec.identifier)
+                        return ModuleResult(spec.identifier, 'FAILED' if failed and len(names) == 1 else 'SUCCESS')
+                    self.execute.side_effect = execute
+                    if failing_helper == 'now':
+                        target = patch.object(monitoring.MaintenanceMonitor, 'now', side_effect=[
+                            datetime.now(timezone.utc), datetime.now(timezone.utc),
+                            OSError('private timestamp failure')])
+                    else:
+                        target = patch.object(monitoring, 'outcome', side_effect=ValueError('private classification failure'))
+                    with target as failing:
+                        self.assertEqual(runner.main(['--only', 'weekly-recipe-costs,update-menu-csvs,menu-mapping']), int(failed))
+                    self.assertEqual(failing.call_count, 3 if failing_helper == 'now' else 1)
+                    self.assertEqual(names, ['weekly-recipe-costs', 'update-menu-csvs', 'menu-mapping'])
+                    self.assertEqual(self.parent()['status'], 'running')
+                    self.assertEqual(self.errors.getvalue().count('WARNING:'), 1)
+                    self.assertNotIn('private', self.errors.getvalue())
+                    self.assertIn('EXECUTION SUMMARY', self.output.getvalue())
+
+    def test_timestamp_failures_at_each_transition_are_isolated(self):
+        for operation in ('start_run', 'start_job', 'finish_job', 'finish_run', 'abort'):
+            with self.subTest(operation=operation):
+                self.db.__init__()
+                self.errors.seek(0)
+                self.errors.truncate()
+                monitor = monitoring.MaintenanceMonitor([REGISTRY[0]], enabled=True)
+                with monitor.track():
+                    if operation != 'start_run':
+                        monitor.start_run()
+                    if operation in ('finish_job', 'finish_run', 'abort'):
+                        monitor.start_job(1)
+                    if operation == 'finish_run':
+                        monitor.finish_job(1, ModuleResult(REGISTRY[0].identifier))
+                    before = len(self.db.statements)
+                    with patch.object(monitor, 'now', side_effect=OSError('private time')) as now:
+                        if operation == 'start_run':
+                            monitor.start_run()
+                        elif operation == 'start_job':
+                            monitor.start_job(1)
+                        elif operation == 'finish_job':
+                            monitor.finish_job(1, ModuleResult(REGISTRY[0].identifier))
+                        elif operation == 'finish_run':
+                            monitor.finish_run(0)
+                        else:
+                            monitor.abort('failed', 'MODULE_FAILED')
+                        # Every subsequent transition is inert, including cleanup.
+                        monitor.start_run()
+                        monitor.start_job(1)
+                        monitor.finish_job(1, object())
+                        monitor.finish_run(0)
+                        monitor.abort('failed', 'MODULE_FAILED')
+                        now.assert_called_once()
+                    self.assertFalse(monitor.enabled)
+                    self.assertEqual(len(self.db.statements), before)
+                self.assertEqual(self.errors.getvalue().count('WARNING:'), 1)
+                self.assertNotIn('private', self.errors.getvalue())
+
+    def test_cleanup_timestamp_failure_preserves_maintenance_exception(self):
+        for error in (RuntimeError('original maintenance failure'), SystemExit(7), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.db.__init__()
+                self.errors.seek(0)
+                self.errors.truncate()
+                monitor = monitoring.MaintenanceMonitor([REGISTRY[0]], enabled=True)
+                original_now = monitor.now
+                def execute(spec, options):
+                    monitor.now = Mock(side_effect=OSError('private cleanup failure'))
+                    raise error
+                self.execute.side_effect = execute
+                with patch.object(runner, 'MaintenanceMonitor', return_value=monitor):
+                    if isinstance(error, KeyboardInterrupt):
+                        self.assertEqual(runner.main(['--only', REGISTRY[0].identifier]), 130)
+                    else:
+                        with self.assertRaises(type(error)) as caught:
+                            runner.main(['--only', REGISTRY[0].identifier])
+                        self.assertIs(caught.exception, error)
+                self.assertEqual(self.errors.getvalue().count('WARNING:'), 1)
+                self.assertNotIn('private', self.errors.getvalue())
+                monitor.now = original_now
+
+    def test_monitoring_boundary_does_not_swallow_base_exceptions(self):
+        for error in (KeyboardInterrupt(), SystemExit(9), monitoring.Terminated()):
+            with self.subTest(error=type(error).__name__):
+                monitor = monitoring.MaintenanceMonitor([REGISTRY[0]], enabled=True)
+                with patch.object(monitoring, 'uuid4', side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        monitor.initialize()
+                self.assertIs(caught.exception, error)
+                self.assertTrue(monitor.enabled)
+        self.config.assert_not_called()
+        self.assertFalse(self.errors.getvalue())

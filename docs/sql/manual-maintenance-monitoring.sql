@@ -1,4 +1,8 @@
 -- Read-only pgAdmin verification. No migrations, grants or history repair.
+-- Highlight and execute any complete SELECT independently (include WITH for
+-- the CTE query). BEGIN/ROLLBACK are only needed for the full-script wrapper.
+-- Legitimate manual skips need separate interpretation from automated ETL
+-- completeness reporting; the final query exposes successful runs with skips.
 BEGIN TRANSACTION READ ONLY;
 
 -- Most recent manual execution.

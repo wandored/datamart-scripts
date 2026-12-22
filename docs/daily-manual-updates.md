@@ -247,3 +247,13 @@ Run the new offline tests with `.venv/bin/python -m unittest discover -s tests
 `WEEKLY_COST_TEST_PG_SOCKET` disposable socket convention (`/tmp/weekly-cost-pg-*`,
 port 55449, role `weekly_test`); never set it to production. See the weekly-cost
 fixture instructions for setup. Production validation is read-only as shown above.
+
+## Optional execution monitoring
+
+Set `DATAMART_MAINTENANCE_MONITORING=1` for persistent manual runner/job metadata
+using the existing V2 database configuration and a separate connection. It is
+disabled by default and independent of ingestion's `ETL_MONITORING`. Dry runs,
+schema validation, help/list and invalid selections are not monitored. Monitoring
+failures cannot change maintenance results or return codes. See
+[manual monitoring activation, outcomes and limitations](manual-maintenance-monitoring.md)
+and the [read-only verification queries](sql/manual-maintenance-monitoring.sql).

@@ -338,12 +338,15 @@ def _run_daily(options):
                'Historical locked weeks modified': 0}
     if published:
         return ModuleResult('weekly-recipe-costs', metrics={**metrics, 'Weeks published': 0},
+                            outcome_code='ALREADY_PUBLISHED',
                             warnings=['Week already published; explicit --correct with an audit reason is required for eligible price corrections.'])
     if now.weekday() != 2 and not options.dry_run:
         return ModuleResult('weekly-recipe-costs', 'SKIPPED', metrics=metrics,
+                            outcome_code='NOT_ELIGIBLE',
                             warnings=['No published snapshot for the latest completed week. Frozen publication is Wednesday-only; review explicit backfill policy.'])
     summary = process_week(parameters, fiscal_week, dry_run=options.dry_run, now=now)
-    return ModuleResult('weekly-recipe-costs', metrics={**metrics, **summary,
+    return ModuleResult('weekly-recipe-costs', outcome_code='NO_CHANGE' if summary.get('skipped') else None,
+                        metrics={**metrics, **summary,
                         'Weeks published': int(not options.dry_run and not summary.get('skipped'))})
 
 def run_module(options):

@@ -198,7 +198,8 @@ def synchronize(path, *, source_timezone=SOURCE_TIMEZONE, dry_run=False, complet
 def run_module(options):
     path = DOWNLOADS / 'InventoryCountTemplates.csv'
     if not path.exists():
-        return ModuleResult('update-inventory-templates', 'SKIPPED', warnings=['Template CSV is missing'])
+        return ModuleResult('update-inventory-templates', 'SKIPPED', warnings=['Template CSV is missing'],
+                            outcome_code='OPTIONAL_INPUT_MISSING')
     try:
         metrics, warnings = synchronize(path, source_timezone=os.environ.get('R365_CSV_TIMEZONE', SOURCE_TIMEZONE), dry_run=options.dry_run)
         return ModuleResult('update-inventory-templates', metrics=metrics, warnings=warnings)

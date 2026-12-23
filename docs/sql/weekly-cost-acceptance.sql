@@ -9,7 +9,7 @@ FROM reporting.weekly_cost_runs ORDER BY started_at DESC LIMIT 30;
 
 -- Must return no rows: duplicate publications, future prices, or inconsistent full costs.
 SELECT fiscal_year,fiscal_period,fiscal_week,COUNT(*)
-FROM reporting.weekly_cost_runs WHERE execution_status='PUBLISHED'
+FROM reporting.weekly_cost_runs WHERE is_current
 GROUP BY 1,2,3 HAVING COUNT(*) <> 1;
 SELECT run_id,restaurant_id,item_id FROM reporting.weekly_ingredient_cost
 WHERE invoice_date>week_end OR inventory_date>week_end OR selected_unit_cost<=0;
@@ -23,10 +23,8 @@ WHERE known_subtotal IS DISTINCT FROM
 SELECT run_id FROM reporting.weekly_cost_runs r WHERE execution_status='PUBLISHED' AND (
     ingredient_records <> (SELECT COUNT(*) FROM reporting.weekly_ingredient_cost c WHERE c.run_id=r.run_id)
  OR recipe_records <> (SELECT COUNT(*) FROM reporting.weekly_recipe_cost c WHERE c.run_id=r.run_id));
-SELECT run_id FROM reporting.weekly_cost_runs WHERE snapshot_basis='FROZEN_WEEKLY_SNAPSHOT' AND
- ((source_changed_at AT TIME ZONE 'America/New_York')::date>week_end
-  OR (source_refreshed_at AT TIME ZONE 'America/New_York')::date>week_end
-  OR NOT composition_verified);
+SELECT run_id FROM reporting.weekly_cost_runs WHERE is_current AND
+ (execution_status <> 'PUBLISHED' OR price_cutoff > week_end);
 
 -- Review exceptions. Unknown prices remain NULL even for recipes with no sales.
 SELECT fiscal_year,fiscal_period,fiscal_week,restaurant_id,calculation_status,COUNT(*)

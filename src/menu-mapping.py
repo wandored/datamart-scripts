@@ -27,10 +27,32 @@ def update_mapping(report_path, *, dry_run=False,
         warnings = matching.source_warnings(db) if check_freshness else []
         if not dry_run and not exists:
             raise ValueError('Apply db_utils/schema/core_menu_item_mapping.sql to DataMart-V2 first')
+        historical = matching.historical_name_evidence(db)
+        recorded = matching.read_name_changes(db)
+        recorded_keys = {(r['source_system'],r['source_id'],r['restaurant_key']) for r in recorded}
+        historical = [r for r in historical if (r['source_system'],r['source_id'],r['restaurant_key']) not in recorded_keys]
+        if not dry_run:
+            for change in historical:
+                db.execute('''INSERT INTO core.menu_name_changes
+                    (source_system,source_id,restaurant_key,previous_name,current_name,evidence)
+                    VALUES (%(source_system)s,%(source_id)s,%(restaurant_key)s,
+                            %(previous_name)s,%(current_name)s,%(evidence)s)''', change)
+        observed = matching.observe_names(db, 'Toast',
+            [(t['toast_menu_item_id'],t['toast_restaurant_id'],t['toast_name']) for t in toast_items],
+            dry_run=dry_run)
         proposed, report = matching.build_mapping(toast_items, menus, positions, existing)
         item_review = matching.write_review_reports(
             report_path, items_report_path, report, toast_items, menus, positions,
         )
+        actions = matching.build_action_review(toast_items, menus, positions, existing, report,
+            [*recorded, *historical, *observed],
+            matching.SPECIALTY_PATH.read_text(encoding='utf-8').splitlines())
+        action_path = Path(items_report_path).with_name(Path(items_report_path).stem + '_actions.csv')
+        with action_path.open('w', encoding='utf-8', newline='') as stream:
+            import csv
+            writer = csv.DictWriter(stream, fieldnames=matching.ACTION_COLUMNS, extrasaction='ignore')
+            writer.writeheader()
+            writer.writerows(actions)
         inserted = matching.write_mappings(db, proposed) if not dry_run else 0
     print(f"DataMart-V2: Toast rows={len(toast_items):,}; new matches={len(proposed):,}; "
           f"inserted={inserted:,}.")
@@ -42,6 +64,9 @@ def update_mapping(report_path, *, dry_run=False,
         print(f'WARNING: {warning}')
     result = matching.mapping_result(toast_items, menus, positions, report, item_review,
                                      inserted, dry_run=dry_run, warnings=warnings)
+    result.findings[0].notes.append(f'Full review CSV: {action_path}')
+    result.metrics['Action review CSV'] = str(action_path)
+    result.metrics['Action review rows'] = len(actions)
     result.metrics['Mapping review CSV'] = str(report_path)
     result.metrics['Menu setup CSV'] = str(items_report_path)
     return result
@@ -73,13 +98,11 @@ def main(argv=None):
     try:
         result = update_mapping(args.report, dry_run=args.dry_run, items_report_path=args.items_report)
         print('Using previously imported R365 CSV data.')
-        report = result.findings[0]
-        print(report.title)
-        if report.rows:
-            for row in report.rows:
-                print(' | '.join(str(value) for value in row))
-        else:
-            print(report.empty_message)
+        for report in result.findings:
+            if report.rows:
+                print(report.title)
+                for row in report.rows:
+                    print(' | '.join(str(value) for value in row))
     except ConfigurationError as error:
         parser.exit(1, f'Menu mapping configuration error: {error}\n')
     except (OSError, ValueError, ConnectionError, psycopg2.Error):

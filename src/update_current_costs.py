@@ -24,7 +24,7 @@ def run_module(options):
         week = db.fetchone()
         if not week:
             raise ValueError('Missing current fiscal calendar date')
-        params = dict(week, run_id=uuid4(), restaurant_id=None, week_end=today)
+        params = dict(week, run_id=uuid4(), restaurant_id=None, week_end=today, price_cutoff=today)
         writes, stages = weekly.stage_publication(db)
         weekly.timed_execute(db, 'Calculate provisional batch', weekly.CALCULATE_SQL + writes +
                              weekly.SUMMARY_SQL, params)

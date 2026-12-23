@@ -36,3 +36,7 @@ class RunOptions:
     budget_year: str | None = None
     verbose: bool = False
     previous_results: dict = field(default_factory=dict)
+    current_week: bool = False
+    year: int | None = None
+    periods: tuple = ()
+    week: int | None = None

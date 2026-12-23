@@ -114,7 +114,7 @@ def build_mapping(toast_items, menu_items, pos_items, existing):
     menus = defaultdict(list)
     positions = defaultdict(list)
     for row in menu_items:
-        if normalize_name(row['name']):
+        if row.get('is_active', True) and normalize_name(row['name']):
             menus[normalize_name(row['name'])].append(row)
     for row in pos_items:
         if normalize_name(row['menu_item']):
@@ -176,7 +176,8 @@ def read_sources(db):
     db.execute('''
         SELECT restaurant.id AS restaurant_id, item.restaurant_id AS toast_restaurant_id,
                item.id AS toast_menu_item_id, item.name AS toast_name,
-               restaurant.concept, restaurant.r365_guid
+               restaurant.concept, restaurant.r365_guid,
+               to_jsonb(restaurant)->>'name' AS restaurant_name
         FROM toast.menu_items AS item
         LEFT JOIN core.restaurants AS restaurant ON restaurant.toast_guid = item.restaurant_id
         ORDER BY item.restaurant_id, item.id, restaurant.id
@@ -194,8 +195,9 @@ def read_sources(db):
     existing = []
     if exists:
         db.execute('''
-            SELECT restaurant_id, toast_menu_item_id, r365_menu_item_id, r365_pos_item_id
-            FROM core.menu_item_mapping
+            SELECT m.restaurant_id, m.toast_menu_item_id, m.r365_menu_item_id, m.r365_pos_item_id,
+                   r.toast_guid AS toast_restaurant_id, to_jsonb(r)->>'name' AS restaurant_name
+            FROM core.menu_item_mapping m LEFT JOIN core.restaurants r ON r.id=m.restaurant_id
         ''')
         existing = db.fetchall()
     return toast_items, menus, positions, existing, exists
@@ -243,13 +245,9 @@ def mapping_result(toast_items, menus, positions, report, item_review, inserted,
     from src.maintenance_registry import MENU_REPORT
     from src.maintenance_results import ModuleResult
 
-    status_by_key = {(r['restaurant_id'], r['toast_menu_item_id']): r for r in report}
     groups = {}
     for item in item_review:
         if not item.get('is_active', True) or normalize_name(item['category_2']):
-            continue
-        status = status_by_key[(item['restaurant_id'], item['toast_menu_item_id'])]
-        if 'ambiguous' in status['status'] or 'conflict' in status['status']:
             continue
         # Deduplicate restaurant copies while retaining distinct R365 targets and Toast names.
         key = (item['r365_menu_item_id'], normalize_name(item['toast_name']))
@@ -278,3 +276,206 @@ def mapping_result(toast_items, menus, positions, report, item_review, inserted,
         'Ambiguous or conflicting matches': sum(n for status, n in counts.items() if 'ambiguous' in status or 'conflict' in status),
         'Missing POS links': sum(n for status, n in counts.items() if 'unmatched_pos' in status),
     }, warnings=list(warnings), findings=[findings])
+
+
+def observe_names(db, source_system, records, *, previous=None, dry_run=False):
+    """Compare stable identities. A first observation is a baseline, never a rename.
+
+    CSV callers supply the pre-upsert names under their table lock. Toast callers
+    use our own observations, independent of ingestion's refreshed catalog.
+    """
+    db.execute('SELECT source_id, restaurant_key, name FROM core.menu_name_observations '
+               'WHERE source_system=%s', (source_system,))
+    saved = {(r['source_id'], r['restaurant_key']): r['name'] for r in db.fetchall()}
+    if previous is not None:
+        saved.update(previous)
+    changes = []
+    for source_id, restaurant_key, name in records:
+        key = (str(source_id), str(restaurant_key or ''))
+        if key in saved and saved[key] != name:
+            change = dict(source_system=source_system, source_id=key[0], restaurant_key=key[1],
+                          previous_name=saved[key], current_name=name, evidence='Observed stable identity')
+            changes.append(change)
+            if not dry_run:
+                db.execute('''INSERT INTO core.menu_name_changes
+                    (source_system,source_id,restaurant_key,previous_name,current_name,evidence)
+                    VALUES (%(source_system)s,%(source_id)s,%(restaurant_key)s,
+                            %(previous_name)s,%(current_name)s,%(evidence)s)''', change)
+    if not dry_run:
+        rows = [(source_system,str(identity),str(restaurant or ''),name)
+                for identity,restaurant,name in records]
+        rows = list(dict.fromkeys(rows))
+        if rows:
+            db.executemany('''INSERT INTO core.menu_name_observations
+                (source_system,source_id,restaurant_key,name) VALUES %s
+                ON CONFLICT (source_system,source_id,restaurant_key) DO UPDATE
+                SET name=EXCLUDED.name, observed_at=clock_timestamp()''', rows, page_size=500)
+    return changes
+
+
+ACTION_COLUMNS = (
+    'source_system', 'previous_name', 'current_name', 'recipe_status', 'category_2_status',
+    'mapping_status', 'evidence', 'source_id', 'restaurant_id', 'restaurant_name',
+    'toast_restaurant_id', 'toast_menu_item_id', 'r365_menu_item_id', 'r365_pos_item_id',
+    'existing_menu_id', 'candidate_menu_ids', 'candidate_pos_ids',
+)
+
+
+def review_excluded(toast, specialty_names):
+    name = (toast.get('toast_name') or '').strip()
+    return (normalize_name(name) in {normalize_name(n) for n in specialty_names}
+            or name.startswith(EXCLUDED_PREFIXES) or name.endswith(EXCLUDED_SUFFIXES))
+
+
+def build_action_review(toast_items, menus, positions, existing, report, changes=(), specialty_names=()):
+    """Review identity/name/setup independently; never mutate saved mappings."""
+    menu_by_id = {str(m['id']): m for m in menus}
+    pos_by_id = {str(p['pos_item_id']): p for p in positions}
+    toast_by_key = {(t['restaurant_id'], t['toast_menu_item_id']): t for t in toast_items}
+    saved = {(m['restaurant_id'], m['toast_menu_item_id']): m for m in existing}
+    reports = {(r['restaurant_id'], r['toast_menu_item_id']): r for r in report}
+    changes_by_key = defaultdict(list)
+    for c in changes:
+        changes_by_key[(c['source_system'], str(c['source_id']), str(c['restaurant_key']))].append(c)
+    rows = []
+    for key in dict.fromkeys([*toast_by_key, *saved]):
+        toast = toast_by_key.get(key, {})
+        if toast and review_excluded(toast, specialty_names):
+            continue
+        link = saved.get(key, {})
+        match = reports.get(key, {})
+        menu_id = link.get('r365_menu_item_id') or match.get('r365_menu_item_id')
+        menu = menu_by_id.get(str(menu_id), {})
+        pos_id = link.get('r365_pos_item_id') or match.get('r365_pos_item_id')
+        status = match.get('status', 'mapped_toast_absent')
+        if link and not menu:
+            status = 'mapped_r365_absent'
+        elif menu and not menu.get('is_active', True):
+            status = 'mapped_r365_inactive' if link else 'inactive_candidate'
+        elif link and str(pos_id) not in pos_by_id:
+            status = 'mapped_pos_absent'
+        recipe = recipe_review_status(menu)
+        category = menu.get('category_2') if normalize_name(menu.get('category_2')) else 'MISSING'
+        base = dict(source_system='Toast / R365', previous_name=None,
+                    current_name=menu.get('name') or toast.get('toast_name'),
+                    recipe_status=recipe, category_2_status=category, mapping_status=status,
+                    evidence='Stable mapping reconciliation' if link else 'Menu setup review',
+                    source_id=str(menu_id or key[1]), restaurant_id=key[0],
+                    restaurant_name=toast.get('restaurant_name') or link.get('restaurant_name'),
+                    toast_restaurant_id=toast.get('toast_restaurant_id') or link.get('toast_restaurant_id'), toast_menu_item_id=key[1],
+                    r365_menu_item_id=menu_id, r365_pos_item_id=pos_id,
+                    existing_menu_id=link.get('r365_menu_item_id'),
+                    candidate_menu_ids=match.get('candidate_menu_ids'),
+                    candidate_pos_ids=match.get('candidate_pos_ids'))
+        if (status != 'existing_unchanged' or 'REVIEW' in recipe
+                or category == 'MISSING'):
+            rows.append(base)
+        for candidate_id in (match.get('candidate_menu_ids') or '').split('|'):
+            candidate = menu_by_id.get(candidate_id)
+            if not candidate or candidate_id == str(menu_id):
+                continue
+            rows.append({**base, 'source_system': 'R365 menu',
+                'source_id': candidate_id, 'r365_menu_item_id': candidate['id'],
+                'current_name': candidate['name'], 'mapping_status': 'replacement_identity_review',
+                'evidence': 'Name matches a different R365 UUID; existing mapping retained',
+                'recipe_status': recipe_review_status(candidate),
+                'category_2_status': candidate.get('category_2') if normalize_name(candidate.get('category_2')) else 'MISSING'})
+        identities = [('Toast', str(key[1]), str(toast.get('toast_restaurant_id') or ''), toast.get('toast_name')),
+                      ('R365 menu', str(menu_id), '', menu.get('name')),
+                      ('R365 POS', str(pos_id), '', pos_by_id.get(str(pos_id), {}).get('pos_item_name'))]
+        for system, identity, restaurant, name in identities:
+            for change in changes_by_key[(system, identity, restaurant)]:
+                if change['current_name'] == name:
+                    rows.append({**base, **{k: change[k] for k in
+                                ('source_system','source_id','previous_name','current_name','evidence')}})
+    # A setup row alone must not hide a replacement candidate's old name.
+    for change in changes:
+        if change['source_system'] != 'R365 menu':
+            continue
+        menu = menu_by_id.get(str(change['source_id']))
+        if not menu or change['current_name'] != menu['name']:
+            continue
+        if any(r['source_system'] == 'R365 menu' and str(r['source_id']) == str(change['source_id'])
+               and r['previous_name'] == change['previous_name']
+               and r['current_name'] == change['current_name'] for r in rows):
+            continue
+        templates = [r for r in rows if str(r['r365_menu_item_id']) == str(menu['id'])]
+        if not templates:
+            templates = [dict.fromkeys(ACTION_COLUMNS) | dict(
+                r365_menu_item_id=menu['id'], recipe_status=recipe_review_status(menu),
+                category_2_status=menu.get('category_2') or 'MISSING', mapping_status='no_current_toast_link')]
+        rows.extend({**template, **change} for template in templates)
+    # Full CSV preserves restaurant identities, console groups business findings below.
+    unique = {}
+    for row in rows:
+        unique.setdefault(tuple(str(row.get(c)) for c in ACTION_COLUMNS), row)
+    return list(unique.values())
+
+
+def action_report(rows):
+    """Show evidenced name changes; other identity/setup diagnostics stay in CSV."""
+    from src.maintenance_results import Report
+    grouped = {}
+    for row in rows:
+        if (not row.get('previous_name')
+                or row['previous_name'] == row.get('current_name')):
+            continue
+        values = tuple(row.get(c) for c in ACTION_COLUMNS[:7])
+        key = (str(row.get('r365_menu_item_id') or row.get('toast_menu_item_id')), *values)
+        grouped.setdefault(key, values)
+    return Report('menu-actions', 'MENU ITEM NAME CHANGES', ACTION_COLUMNS[:7],
+                  list(grouped.values()), priority=1,
+                  notes=['Mappings are preserved. Review the full identifiers and restaurant details in the CSV.'])
+
+
+def read_name_changes(db):
+    db.execute('''SELECT DISTINCT ON (source_system,source_id,restaurant_key)
+                  source_system,source_id,restaurant_key,previous_name,current_name,evidence
+                  FROM core.menu_name_changes
+                  ORDER BY source_system,source_id,restaurant_key,detected_at DESC,change_id DESC''')
+    return list(db.fetchall())
+
+
+def historical_name_evidence(db):
+    """Recover only recorded labels; differences are evidence for review, not guessed renames."""
+    changes = []
+    db.execute("SELECT to_regclass('reporting.weekly_menu_recipe_assignment') AS history")
+    if db.fetchone()['history']:
+        db.execute('''SELECT DISTINCT ON (a.r365_menu_item_id)
+            'R365 menu' AS source_system, a.r365_menu_item_id::text AS source_id,
+            '' AS restaurant_key, a.menu_name AS previous_name, m.name AS current_name,
+            'Previously published R365 name' AS evidence
+            FROM reporting.weekly_menu_recipe_assignment a
+            JOIN reporting.weekly_cost_runs r ON r.run_id=a.run_id
+            JOIN r365.menu_items m ON m.id=a.r365_menu_item_id
+            WHERE a.menu_name IS DISTINCT FROM m.name AND r.execution_status='PUBLISHED'
+            ORDER BY a.r365_menu_item_id,r.completed_at DESC''')
+        changes.extend(db.fetchall())
+    # Daily selection labels can differ from catalog labels for reasons other than a rename.
+    # Label that evidence explicitly, retaining GUID + restaurant and never inferring an ID.
+    db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema='toast'
+                  AND table_name='selections' AND column_name='business_date'""")
+    if db.fetchone():
+        db.execute('''SELECT DISTINCT ON (t.restaurant_id,t.id)
+            'Toast' AS source_system,t.id::text AS source_id,t.restaurant_id::text AS restaurant_key,
+            s.display_name AS previous_name,t.name AS current_name,
+            'Historical sales label differs; verify rename' AS evidence
+            FROM toast.menu_items t JOIN toast.selections s
+              ON s.restaurant_id=t.restaurant_id AND s.item_id=t.id
+            WHERE s.business_date BETWEEN CURRENT_DATE - 30 AND CURRENT_DATE - 1
+              AND s.display_name IS NOT NULL AND s.display_name <> t.name
+              AND NOT EXISTS (SELECT FROM core.menu_name_observations o
+                WHERE o.source_system='Toast' AND o.source_id=t.id::text
+                  AND o.restaurant_key=t.restaurant_id::text)
+            ORDER BY t.restaurant_id,t.id,s.business_date DESC,s.display_name''')
+        changes.extend(db.fetchall())
+    return changes
+
+
+def recipe_review_status(menu):
+    """An unassigned flag alone is not evidence of an intentional exception."""
+    if menu.get('recipe_id'):
+        return 'DISABLED / REVIEW' if menu.get('is_recipe_assigned') is False else 'ASSIGNED'
+    if normalize_name(menu.get('category_2')) == 'gift card':
+        return 'NOT REQUIRED'
+    return 'MISSING / REVIEW'

@@ -72,13 +72,10 @@ The default setup report is `output/v2_menu_items_needing_setup.csv`; override i
 with `--items-report PATH`. `--report` and `--items-report` must name different
 files. Both reports are generated during normal runs and previews.
 
-The command also prints a short list of matching R365 item names with null or
-blank `category_2` and `is_active = true` to standard output. Each full
-concept-prefixed name appears once, even when matched at multiple restaurants.
-Ambiguous or conflicting matches are secondary diagnostics, not automatic assignments.
-An explicit no-action message or report-unavailable message is always shown.
-Items missing only a recipe or
-other categories remain in the CSV review without appearing in this list.
+The missing-setup console list contains only name-matched R365 items without Category 2.
+Name-change evidence is CSV-only; other diagnostics remain in the actions CSV.
+Empty actionable sections are omitted.
+See the issue #33 section below for identity replacement and baseline behavior.
 
 ## Active menu items
 
@@ -177,3 +174,70 @@ the same R365 POS record; a direct sales-to-mapping join can therefore multiply
 sales rows. For filtering, use `EXISTS` against the mapping, or deduplicate mapping
 keys at the intended reporting grain before joining. Mapping IDs does not define
 how R365 aggregate sales should be allocated between multiple Toast UUIDs.
+
+## Identity and name review (issue #33)
+
+`--menu-item` imports CSVs, reconciles mapping and setup findings, then refreshes reporting.
+The missing list starts with active R365 menu items that have an exact concept-prefixed
+Toast name match (existing case/whitespace normalization, no fuzzy matching), excludes
+`specialty.txt` and established modifier exceptions, then excludes every item with
+Category 2 assigned. Recipe or other category omissions and mapping status do not add
+categorized items to this list. Conflicting saved mappings do not hide uncategorized
+name-matched candidates. Restaurant copies are grouped by R365 identity.
+For example, `Steakhouse - Abacus XXIV Cabernet` with Category 2 assigned is excluded
+even if a POS mapping needs maintenance. Those diagnostics remain in the CSV.
+Name-change evidence is CSV-only. Open Food/Open Liquor sales labels are normal business
+usage and must not generate a console name-change list.
+The actionable review is `output/v2_menu_items_needing_setup_actions.csv`; existing
+mapping and setup CSVs remain available. Name-change CSV rows include source, previous/current
+name, recipe status, Category 2, mapping status and evidence. CSV rows retain full
+Toast GUID, Toast restaurant GUID, restaurant ID/name, R365 menu/POS IDs and saved
+versus candidate identities. Equivalent restaurant findings are grouped on the console.
+
+R365 creates a **new menu UUID** when an imported Toast name does not match an existing
+R365 menu item. A Toast rename can therefore leave the saved mapping pointing to the
+old R365 UUID while a new name-matched R365 UUID needs setup. The review inspects BOTH
+the saved target and the new candidate, including the candidate's recipe/Category 2
+fields. It never transfers or replaces an existing mapping just because a name changed.
+A reused name with a new UUID is an identity conflict, not proof of a same-ID rename.
+
+Issue #33's `Casual - Tomahawk Steak` → `Casual - Tomahawk Steak 32oz` was missed because
+the importer emitted aggregate insertion/update counts without identity-level findings,
+and the console review suppressed conflicts with existing mappings. The user confirmed Category 2 was
+missing when the script ran and was assigned manually afterward. Read-only inspection
+found the old and new R365 names under different UUIDs and the Toast GUID still mapped
+to the old UUID. The later Category 2 value is not evidence that the item was configured
+when the failure occurred. The replacement UUID is now actionable even if the old
+mapped UUID already has a category and recipe.
+
+For actual same-ID changes, CSV imports compare old R365 menu names (menu UUID) and
+POS names (POS item ID) before upsert, in the same transaction. A failed import rolls
+back its name events as well as both CSV imports. Toast is compared using
+`(restaurant GUID, menu-item GUID)` against `core.menu_name_observations`, independent
+of datamart-ingestion's catalog refresh. The first observation is a silent baseline;
+it does not label all existing items as renamed. Subsequent differences are retained
+in `core.menu_name_changes`. Latest change evidence remains in the CSV while it matches
+the current name; resolving setup does not erase the audit evidence.
+
+Reconciliation also considers recorded published R365 names and, on initial Toast
+baseline creation, differing sales display labels from the previous 30 calendar days.
+Sales display labels are explicitly labeled as historical evidence requiring review,
+not asserted to be an earlier catalog name. This bounded lookup uses restaurant/date
+identities and does not recreate missing catalog history. Older differences remain
+findable via saved mapping conflicts; absent historical names are left blank.
+Read-only investigation confirmed Toast transaction selections retain display names
+and business dates with a restaurant/date index. An unbounded name search timed out;
+the application uses the bounded comparison instead.
+
+Existing mapped-but-absent/inactive items, name mismatches, ambiguous/replacement
+identities, and missing recipes remain reviewable in the detailed CSV. Missing Category 2
+is the sole setup criterion for the console list described above. Specialty names
+and established prefix/suffix exclusions remain. Gift Card setup does not demand a
+recipe. An R365 `is_recipe_assigned=false` flag by itself does not establish an
+intentional exception; unassigned items are marked for review, never automatically
+assigned. A valid ID mapping is retained regardless of its display name.
+
+Apply `db_utils/schema/menu_name_review_migration.sql` manually to DataMart-V2 before
+using these workflows. See [weekly deployment instructions](weekly-recipe-costs.md)
+for grants, validation and the paired costing migration. No ingestion repository or
+production database writes were made during this implementation.

@@ -81,7 +81,8 @@ def execute_module(spec, options):
     except (Exception, SystemExit) as error:
         # Do not expose driver details, authentication data or arbitrary exception values.
         result = ModuleResult(spec.identifier, 'FAILED', errors=[
-            f'{type(error).__name__}: module could not complete. Check its inputs, V2 schema and access.'])
+            f'{type(error).__name__} (SQLSTATE {getattr(error, "pgcode", None) or "unavailable"}): '
+            'module could not complete. Check its inputs, V2 schema and access.'])
     finally:
         done.set()
         thread.join()
@@ -117,7 +118,7 @@ def run_modules(specs, options, execute=None, *, monitoring=None):
     return results
 
 
-def render_results(specs, results, elapsed):
+def render_results(specs, results, elapsed, *, verbose=False):
     print('\n' + '=' * 70)
     reports = {report.key: (report, results.get(spec.identifier))
                for spec in specs for report in spec.reports}
@@ -128,12 +129,11 @@ def render_results(specs, results, elapsed):
         for report in result.findings:
             reports[report.key] = (report, result)
     for report, result in sorted(reports.values(), key=lambda pair: pair[0].priority):
-        print(report.title)
         available = (result and result.status in ('SUCCESS', 'WARNING')
                      and any(r.key == report.key for r in result.findings))
-        if not available:
-            print('Report could not be generated: module failed, was skipped, or was not selected.\n')
+        if not available or not report.rows:
             continue
+        print(report.title)
         for note in report.notes:
             print(note)
         if report.rows:
@@ -147,13 +147,19 @@ def render_results(specs, results, elapsed):
         print()
     for spec in specs:
         result = results[spec.identifier]
-        print(f'{spec.display_name.upper()} — {result.status}')
-        for label, count in result.metrics.items():
+        if verbose or result.warnings or result.errors or result.status in ('FAILED', 'SKIPPED'):
+            print(f'{spec.display_name.upper()} — {result.status}')
+        for label, count in (result.metrics.items() if verbose else ()):
             print(f'  {label}: {count:,}' if isinstance(count, (int, float)) else f'  {label}: {count}')
         for warning in result.warnings:
             print(f'  WARNING: {warning}')
         for error in result.errors:
             print(f'  ERROR: {error}')
+    failures = [(s, results[s.identifier]) for s in specs if results[s.identifier].status == 'FAILED']
+    if failures:
+        print('\n*** FAILURES ***')
+        for spec, result in failures:
+            print(f'{spec.display_name}: ' + '; '.join(result.errors or ['FAILED']))
     counts = Counter(r.status for r in results.values())
     print('\nEXECUTION SUMMARY')
     print('  ' + '; '.join(f'{status}={counts[status]}' for status in ('SUCCESS', 'WARNING', 'FAILED', 'SKIPPED')))
@@ -163,27 +169,21 @@ def render_results(specs, results, elapsed):
 
 def workflow(args, specs):
     """Named workflows use only their own prerequisites."""
-    from src.maintenance_registry import ModuleSpec
     by_id = {s.identifier: s for s in specs}
     selected = []
-    guard = ()
-    if args.freeze:
-        selected.append(by_id['weekly-recipe-costs'])
-        guard = ('weekly-recipe-costs',)
     inputs = []
     if args.recipe_update:
         inputs.append('update-recipe-csvs')
     if args.menu_item:
         inputs.extend(('update-menu-csvs', 'menu-mapping'))
     for key in inputs:
-        deps = guard + (('update-menu-csvs',) if key == 'menu-mapping' else ())
+        deps = ('update-menu-csvs',) if key == 'menu-mapping' else ()
         selected.append(replace(by_id[key], dependencies=deps))
-    if inputs:
+    if inputs or args.freeze:
         selected.append(replace(by_id['refresh-reporting'], dependencies=tuple(inputs)))
+    if args.recipe_update or args.freeze:
+        selected.append(by_id['weekly-recipe-costs'])
     if args.recipe_update:
-        selected.append(ModuleSpec('current-costs', 'Current costs',
-                                   'src.update_current_costs', 65,
-                                   dependencies=('refresh-reporting',)))
         selected.append(by_id['audit-recipes'])
     return selected
 
@@ -202,10 +202,22 @@ def main(argv=None):
     parser.add_argument('--menu-item', '--meuu-item', action='store_true',
                         help='Import menu/POS CSVs, review and update mappings, refresh reporting')
     parser.add_argument('--recipe-update', action='store_true',
-                        help='Import recipes and ingredients, refresh, calculate current costs and audit')
+                        help='Import recipes and ingredients, refresh, recalculate weekly costs and audit')
     parser.add_argument('--freeze', action='store_true',
-                        help='Publish latest eligible closed week before any selected imports')
+                        help='Deprecated name: refresh and recalculate weekly costs after selected imports')
+    parser.add_argument('--current-week', action='store_true')
+    parser.add_argument('--year', type=int)
+    parser.add_argument('--period', type=int, nargs='+')
+    parser.add_argument('--week', type=int)
     args = parser.parse_args(argv)
+    if args.current_week and args.year is not None:
+        parser.error('--current-week cannot be combined with fiscal selectors')
+    if (args.period or args.week is not None) and args.year is None:
+        parser.error('--year is required for fiscal selectors')
+    if args.week is not None and (not args.period or len(args.period) != 1):
+        parser.error('--week requires exactly one --period')
+    if args.freeze:
+        print('WARNING: --freeze is deprecated; weekly costs are recalculated after imports and refresh.')
     named = args.menu_item or args.recipe_update or args.freeze
     if named and (args.only or args.skip or args.validate_schema or args.budget_year or args.list_modules):
         parser.error('Run named workflows separately from registry selection, schema or budget flags')
@@ -223,7 +235,8 @@ def main(argv=None):
     if named:
         specs = workflow(args, specs)
     options = RunOptions(args.dry_run, args.validate_schema, args.allow_large_reduction,
-                         args.budget_year, args.verbose)
+                         args.budget_year, args.verbose, current_week=args.current_week,
+                         year=args.year, periods=tuple(args.period or ()), week=args.week)
     started = perf_counter()
     print('=' * 70 + '\nDATAMART V2 - DAILY MANUAL UPDATE\n' + '=' * 70)
     print(f'Started: {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %Z}')
@@ -248,7 +261,7 @@ def main(argv=None):
                 monitoring.abort('interrupted', 'INTERRUPTED')
                 print('Canceled. Earlier module transactions remain committed; report incomplete.')
                 return 130
-            status = render_results(specs, results, perf_counter() - started)
+            status = render_results(specs, results, perf_counter() - started, verbose=args.verbose)
             if args.freeze and results['weekly-recipe-costs'].status == 'SKIPPED':
                 status = 1
             monitoring.finish_run(status)

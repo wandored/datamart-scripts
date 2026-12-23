@@ -1,4 +1,6 @@
-SELECT (SELECT COUNT(*) FROM restaurants) AS restaurants_processed,
+SELECT (SELECT COUNT(*) FROM restaurant_recipes) AS expected_recipe_records,
+       (SELECT COUNT(*) FROM assignments) AS assignment_records,
+       (SELECT COUNT(*) FROM restaurants) AS restaurants_processed,
        (SELECT COUNT(*) FROM ingredients) AS ingredient_records,
        COUNT(*) AS recipe_records,
        COUNT(*) FILTER (WHERE recipe_complete) AS complete_recipe_count,

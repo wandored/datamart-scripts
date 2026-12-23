@@ -1,220 +1,86 @@
-"""Corrections run only against the isolated PostgreSQL fixture, never production."""
-from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime
+"""The former correction command now performs a complete, repeatable calculation."""
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-import io
-from pathlib import Path
-from unittest.mock import patch
 import unittest
+from unittest.mock import patch
 
-from db_utils.dbconnect import DatabaseConnection
-from test_weekly_recipe_costs import WeeklyCostPostgresTests, calendar_week, NY
 from src import update_weekly_recipe_costs as costs
+from test_weekly_recipe_costs import WeeklyCostPostgresTests, calendar_week, NY, WEDNESDAY
 
 
-class CorrectionWindowTests(unittest.TestCase):
-    def test_calendar_days_in_new_york(self):
-        for day in (16, 17, 21):
-            costs.validate_correction_window(calendar_week(), datetime(2026, 12, day, 23, 59, 59, tzinfo=NY))
-        for day in (15, 22):
-            with self.assertRaises(ValueError):
-                costs.validate_correction_window(calendar_week(), datetime(2026, 12, day, tzinfo=NY))
-
-    def test_cli_requires_explicit_selectors_and_reason(self):
-        for args in (['--correct'], ['--correct','--year','2026','--period','13','--week','1'],
-                     ['--correct','--year','2026','--period','13','--week','1','--backfill','--dry-run']):
-            with patch.object(costs, 'load_database_parameters') as load, redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    costs.main(args)
-                load.assert_not_called()
+class CorrectionCompatibilityTests(unittest.TestCase):
+    def test_old_entrypoint_requires_no_reason_and_forwards_to_normal_calculation(self):
+        with patch.object(costs,'process_week',return_value={'recipe_records':1}) as calculate:
+            result=costs.correct_week({},calendar_week())
+        self.assertEqual(result,{'recipe_records':1})
+        self.assertNotIn('backfill',calculate.call_args.kwargs)
 
 
-class CorrectionPostgresTests(WeeklyCostPostgresTests):
-    def prepare_correction(self, inventory=False):
-        self.invoice(4)
-        if inventory:
-            self.inventory(9)
-        self.run_week()
-        self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
-        self.window_definition = self.execute("SELECT pg_get_functiondef('reporting.check_weekly_correction_window(uuid)'::regprocedure)")[0][0]
-        self.set_day(16)
+class RecalculationPostgresTests(WeeklyCostPostgresTests):
+    def test_failed_recalculation_retains_current_rows_and_failure_history(self):
+        self.invoice(4); self.run_week()
+        before=self.execute('SELECT * FROM reporting.weekly_recipe_cost')
+        with patch.object(costs,'PUBLISH_SQL',costs.PUBLISH_SQL.replace('FROM ingredients\n)', 'FROM ingredients WHERE 1/0=1\n)')):
+            with self.assertRaises(Exception): self.run_week()
+        self.assertEqual(self.execute('SELECT * FROM reporting.weekly_recipe_cost'),before)
+        self.assertEqual(self.execute('SELECT execution_status,is_current FROM reporting.weekly_cost_runs ORDER BY started_at'),
+                         [('PUBLISHED',True),('FAILED',False)])
 
-    def set_day(self, day, hour=12):
-        self.now = datetime(2026, 12, day, hour, 59, 59, tzinfo=NY)
-        # Test-only clock replacement in a disposable database; production has no clock override.
-        self.execute(self.window_definition.replace('clock_timestamp()', "'" + self.now.isoformat() + "'::timestamptz"))
+    def test_failure_after_superseding_restores_previous_publication(self):
+        self.invoice(4); self.run_week()
+        self.execute("""CREATE FUNCTION reporting.reject_new_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.execution_status='PUBLISHED' AND OLD.execution_status='RUNNING' THEN
+          RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$;
+          CREATE TRIGGER reject_new BEFORE UPDATE ON reporting.weekly_cost_runs
+          FOR EACH ROW EXECUTE FUNCTION reporting.reject_new_publication();""")
+        with self.assertRaises(Exception): self.run_week()
+        self.assertEqual(self.execute('SELECT execution_status,is_current FROM reporting.weekly_cost_runs ORDER BY started_at'),
+                         [('PUBLISHED',True),('FAILED',False)])
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_recipe_cost'),[(1,)])
 
-    def correct(self, **kwargs):
-        now = self.now
-        class ClockConnection(DatabaseConnection):
-            def execute(self, query, params=None, **options):
-                if query == 'SELECT clock_timestamp() AS now':
-                    return super().execute('SELECT %s::timestamptz AS now', (now,))
-                return super().execute(query, params, **options)
-        with patch.object(costs, 'DatabaseConnection', ClockConnection):
-            return costs.correct_week(self.params, calendar_week(), reason='Correct vendor price', **kwargs)
+    def test_current_week_cutoff_applies_to_local_and_company_prices(self):
+        self.invoice(4,day='2026-12-11')
+        self.invoice(999,day='2026-12-15')
+        self.inventory(500,day='2026-12-15')
+        costs.process_week(self.params,calendar_week(),now=datetime(2026,12,12,12,tzinfo=NY))
+        self.assertEqual(self.ingredient()[2:],(Decimal(4),'INVOICE'))
+        self.assertEqual(self.execute('SELECT price_cutoff FROM reporting.weekly_cost_runs'),[(date(2026,12,12),)])
 
-    def change_price(self, price=6):
-        self.execute('UPDATE reporting.test_purchases SET amount=%s WHERE restaurant_id=1', (price,))
+    def test_current_week_company_donors_respect_cutoff(self):
+        self.invoice(6,restaurant=2,day='2026-12-11')
+        self.invoice(999,restaurant=2,day='2026-12-15')
+        costs.process_week(self.params,calendar_week(),now=datetime(2026,12,12,12,tzinfo=NY))
+        self.assertEqual(self.ingredient()[2:],(Decimal(6),'COMPANY_AVERAGE'))
 
-    def test_correction_days_and_duplicate_retry(self):
-        self.prepare_correction()
-        for day, price in ((16,6), (17,7), (21,8)):
-            self.set_day(day, 23)
-            self.change_price(price)
-            self.correct(restaurant_id=1)
-            self.assertEqual(self.ingredient()[2], price)
-            self.assertTrue(self.correct(restaurant_id=1)['skipped'])
-        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections')[0][0],3)
-        self.set_day(22)
-        self.change_price(10)
-        with self.assertRaisesRegex(ValueError, 'window'):
-            self.correct()
-        with self.assertRaises(Exception):
-            self.execute("SELECT reporting.check_weekly_correction_window(run_id) FROM reporting.weekly_cost_runs")
+    def test_full_recalculation_after_former_correction_window(self):
+        self.invoice(4); self.run_week()
+        self.execute('UPDATE r365.ingredients SET qty=8'); self.refresh()
+        costs.process_week(self.params,calendar_week(),now=WEDNESDAY+timedelta(days=90))
+        self.assertEqual(self.execute('SELECT recipe_cost FROM reporting.weekly_recipe_cost c JOIN reporting.weekly_cost_runs r USING(run_id) WHERE r.is_current'),[(Decimal(16),)])
+
+    def test_retired_in_place_api_cannot_modify_history(self):
+        self.invoice(4); self.run_week()
+        with self.assertRaisesRegex(Exception,'retired'):
+            self.execute('SELECT reporting.check_weekly_correction_window(run_id) FROM reporting.weekly_cost_runs')
         self.conn.rollback()
-        self.assertEqual(self.ingredient()[2],8)
-
-    def test_dry_run_conflict_future_purchase_and_audit(self):
-        self.prepare_correction(inventory=True)
-        old = self.execute('SELECT to_jsonb(t) FROM reporting.weekly_ingredient_cost t WHERE restaurant_id=1')[0][0]
-        self.change_price()
-        self.invoice(1000, day='2026-12-16')
-        output = io.StringIO()
-        with redirect_stdout(output):
-            self.correct(dry_run=True, restaurant_id=1)
-        self.assertIn('"inventory_masks_corrected_invoice": true', output.getvalue())
-        self.assertIn('"previous_cost": 9', output.getvalue())
-        self.assertIn('"proposed_cost": "6.', output.getvalue())
-        self.assertEqual(self.ingredient()[2],9)
-        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections')[0][0],0)
-        self.correct(restaurant_id=1)
-        self.assertEqual(self.ingredient()[2:], (Decimal(6),'INVOICE'))
-        changes = self.execute('SELECT changes FROM reporting.weekly_cost_corrections')[0][0]
-        self.assertIn(old, [c['previous'] for c in changes])
-        self.assertTrue(self.correct()['skipped'])
-        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_runs')[0][0],1)
-
-    def test_current_recipe_changes_ignored_and_normal_protection_retained(self):
-        self.prepare_correction()
-        original = self.execute('SELECT source_document FROM reporting.weekly_cost_runs')[0][0]
-        self.execute('UPDATE r365.ingredients SET qty=100')
-        self.execute("UPDATE r365.recipe_items SET name='Changed',yield_qty=10")
-        self.change_price()
-        self.correct()
-        self.assertEqual(self.execute('SELECT recipe_cost FROM reporting.weekly_recipe_cost WHERE restaurant_id=1')[0][0],12)
-        self.assertEqual(self.execute('SELECT source_document FROM reporting.weekly_cost_runs')[0][0],original)
-        self.assertTrue(self.run_week()['skipped'])
-        with self.assertRaises(Exception):
-            self.execute('UPDATE reporting.weekly_recipe_cost SET recipe_cost=99')
-        self.conn.rollback()
-
-    def test_unchanged_and_reverted_invoice(self):
-        self.prepare_correction(inventory=True)
-        self.assertTrue(self.correct()['skipped'])
-        self.change_price()
-        self.correct()
-        self.change_price(4)
-        self.correct()
-        self.assertEqual(self.ingredient()[2:], (Decimal(9), 'INVENTORY'))
-        self.assertTrue(self.correct()['skipped'])
-
-    def test_transaction_rollback(self):
-        self.prepare_correction()
-        self.change_price()
-        self.execute("""CREATE FUNCTION reporting.fail_correction() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN RAISE EXCEPTION 'test failure'; END $$;
-          CREATE TRIGGER fail_correction BEFORE UPDATE ON reporting.weekly_recipe_cost
-          FOR EACH ROW EXECUTE FUNCTION reporting.fail_correction()""")
-        with self.assertRaisesRegex(Exception, 'test failure'):
-            self.correct()
-        self.assertEqual(self.ingredient()[2],4)
-        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections')[0][0],0)
-
-    def test_concurrent_corrections(self):
-        from concurrent.futures import ThreadPoolExecutor
-        self.prepare_correction()
-        self.change_price()
-        # One shared patch avoids overlapping mock contexts in worker threads.
-        now = self.now
-        class ClockConnection(DatabaseConnection):
-            def execute(self, query, params=None, **options):
-                if query == 'SELECT clock_timestamp() AS now':
-                    return super().execute('SELECT %s::timestamptz AS now', (now,))
-                return super().execute(query, params, **options)
-        with patch.object(costs, 'DatabaseConnection', ClockConnection), ThreadPoolExecutor(2) as pool:
-            results = list(pool.map(lambda _: costs.correct_week(self.params, calendar_week(), reason='Concurrent correction'), range(2)))
-        self.assertEqual(sum(r.get('skipped',False) for r in results),1)
-        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections')[0][0],1)
-
-    def test_missing_price_becomes_complete(self):
-        self.assign_recipe(self.recipe, restaurant=2)
-        self.refresh()
-        self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")
-        self.prepare_correction()
-        # Restaurant 2 originally has no invoice, so its recipe is incomplete.
-        self.invoice(5,restaurant=2)
-        self.correct(restaurant_id=2)
-        self.assertEqual(self.execute('SELECT recipe_cost,recipe_complete FROM reporting.weekly_recipe_cost WHERE restaurant_id=2')[0],(Decimal(10),True))
-
-    def test_missing_publication_and_unknown_restaurant(self):
-        self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
-        self.window_definition = self.execute("SELECT pg_get_functiondef('reporting.check_weekly_correction_window(uuid)'::regprocedure)")[0][0]
-        self.set_day(16)
-        with self.assertRaisesRegex(ValueError, 'existing published'):
-            self.correct(dry_run=True)
-        self.invoice(4)
-        self.run_week()
-        with self.assertRaisesRegex(ValueError, 'Restaurant is absent'):
-            self.correct(restaurant_id=999)
-
-    def test_runtime_permissions_acceptance_sql_and_exact_numeric(self):
-        from psycopg2 import sql
-        from uuid import uuid4
-        self.prepare_correction()
-        price = Decimal('6.1234567890123456789012345')
-        self.change_price(price)
-        role = 'correction_runtime_' + uuid4().hex
-        self.execute(sql.SQL('CREATE ROLE {}').format(sql.Identifier(role)))
-        for grant in (
-            'GRANT USAGE ON SCHEMA core,r365,reporting TO {}',
-            'GRANT SELECT ON ALL TABLES IN SCHEMA core,r365,reporting TO {}',
-            'GRANT EXECUTE ON FUNCTION reporting.publish_weekly_correction(uuid,uuid,text,jsonb) TO {}',
-        ):
-            self.execute(sql.SQL(grant).format(sql.Identifier(role)))
-        parameters = self.params
-        self.params = dict(parameters, options='-c role=' + role)
-        try:
-            self.correct()
-            with DatabaseConnection(connection_parameters=self.params) as db:
-                db.execute(Path('docs/sql/weekly-cost-correction-acceptance.sql').read_text())
-            with self.assertRaises(Exception):
-                with DatabaseConnection(connection_parameters=self.params) as db:
-                    db.execute("UPDATE reporting.weekly_cost_corrections SET reason='tamper'")
-        finally:
-            self.params = parameters
-        self.assertEqual(self.ingredient()[2], price)
-        with self.assertRaisesRegex(Exception, 'append-only'):
-            self.execute("UPDATE reporting.weekly_cost_corrections SET reason='tamper'")
-        self.conn.rollback()
-
-    def test_source_change_previews_recipe_with_unchanged_total(self):
-        self.prepare_correction(inventory=True)
-        self.change_price(9)
-        output = io.StringIO()
-        with redirect_stdout(output):
-            self.correct(dry_run=True)
-        self.assertIn('"record": "weekly_recipe_cost"', output.getvalue())
-        self.correct()
-        changes = self.execute('SELECT changes FROM reporting.weekly_cost_corrections')[0][0]
-        self.assertEqual([c['table'] for c in changes], ['weekly_ingredient_cost'])
-        self.assertTrue(self.correct()['skipped'])
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_corrections'),[(0,)])
 
 
-def load_tests(loader, tests, pattern):
-    # Reuse the isolated fixture without rerunning inherited baseline cases here.
-    suite = loader.loadTestsFromTestCase(CorrectionWindowTests)
-    for name in CorrectionPostgresTests.__dict__:
-        if name.startswith('test_'):
-            suite.addTest(CorrectionPostgresTests(name))
-    return suite
+class MigrationContractPostgresTests(WeeklyCostPostgresTests):
+    def apply_recalculation_migration(self):
+        self.execute("""CREATE VIEW reporting.test_extended_contract AS
+          SELECT r.run_id,r.fiscal_year,'preserved extension'::text AS extended_column
+          FROM reporting.weekly_cost_runs r WHERE r.execution_status='PUBLISHED';
+          CREATE VIEW reporting.test_cogs_contract AS
+          SELECT weekly_cost_runs.run_id,weekly_cost_runs.completed_at
+          FROM reporting.weekly_cost_runs WHERE weekly_cost_runs.execution_status='PUBLISHED';""")
+        self.contract_columns=self.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='reporting' AND table_name='test_extended_contract' ORDER BY ordinal_position")
+        super().apply_recalculation_migration()
+
+    def test_migration_preserves_extended_view_shape_and_filters_authoritative_run(self):
+        self.invoice(4);self.run_week();self.run_week()
+        self.assertEqual(self.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='reporting' AND table_name='test_extended_contract' ORDER BY ordinal_position"),self.contract_columns)
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.test_extended_contract'),[(1,)],
+                         self.execute("SELECT pg_get_viewdef('reporting.test_extended_contract'::regclass,true)"))
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.test_cogs_contract'),[(1,)])
+        self.assertEqual(self.execute('SELECT extended_column FROM reporting.test_extended_contract'),[('preserved extension',)])

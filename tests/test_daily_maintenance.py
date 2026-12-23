@@ -50,12 +50,35 @@ class MenuFindingTests(unittest.TestCase):
         self.assertEqual(result.findings[0].rows, [])
         self.assertEqual(result.metrics['Categorized items without recipe (informational)'], 1)
 
-    def test_unmatched_ambiguous_and_recipe_only_are_not_primary_findings(self):
+    def test_missing_category_survives_ambiguity_but_recipe_only_is_not_a_finding(self):
         self.assertEqual(review(toasts=[toast(name='Unknown')]).metrics['Toast items without R365 menu match'], 1)
         ambiguous = review(menus=[menu(), {**menu(), 'id': UUID(int=201)}])
-        self.assertEqual(ambiguous.findings[0].rows, [])
+        self.assertEqual(len(ambiguous.findings[0].rows), 2)
         self.assertEqual(ambiguous.metrics['Ambiguous or conflicting matches'], 1)
         self.assertEqual(review(menus=[menu('Dessert')]).findings[0].rows, [])
+
+    def test_abacus_with_category_is_not_missing_even_without_pos_or_recipe(self):
+        name = 'Abacus XXIV Cabernet'
+        for recipe in (None, UUID(int=300)):
+            item = {**menu('Wine', recipe), 'name': f'Steakhouse - {name}'}
+            result = review(toasts=[toast(name=name)], menus=[item], positions=[])
+            self.assertEqual(result.findings[0].rows, [])
+
+    def test_missing_list_requires_name_match_and_excludes_specialty(self):
+        toasts = [toast(name='Abacus XXIV Cabernet')]
+        item = {**menu(), 'name': 'Steakhouse - Abacus XXIV Cabernet'}
+        self.assertEqual(matching.build_item_review(toasts, [item], ['Abacus XXIV Cabernet']), [])
+        self.assertEqual(review(toasts=toasts).findings[0].rows, [])
+        self.assertEqual(review(toasts=[]).findings[0].rows, [])
+
+    def test_tomahawk_replacement_with_missing_category_survives_saved_mapping(self):
+        old = {**menu('Entree', UUID(int=300)), 'name': 'Steakhouse - Tomahawk Steak'}
+        new = {**menu(), 'id': UUID(int=201), 'name': 'Steakhouse - Tomahawk Steak 32oz'}
+        saved = [dict(restaurant_id=1, toast_menu_item_id=UUID(int=100),
+                      r365_menu_item_id=old['id'], r365_pos_item_id=88752)]
+        result = review(toasts=[toast(name='Tomahawk Steak 32oz')], menus=[old, new], saved=saved)
+        self.assertEqual(result.findings[0].rows, [
+            ('Tomahawk Steak 32oz', 'Steakhouse - Tomahawk Steak 32oz', 'MISSING')])
 
     def test_restaurant_copies_deduplicate_but_distinct_menu_targets_do_not(self):
         result = review(toasts=[toast(1), toast(2)])
@@ -74,7 +97,9 @@ class MenuFindingTests(unittest.TestCase):
             output = io.StringIO()
             with redirect_stdout(output):
                 runner.render_results([spec], {'menu-mapping': result}, 1)
-            self.assertIn(message, output.getvalue())
+            self.assertNotIn('No menu items requiring', output.getvalue())
+            if result.status == 'FAILED':
+                self.assertIn('FAILURES', output.getvalue())
             if result.status == 'FAILED':
                 self.assertNotIn('No menu items requiring', output.getvalue())
 
@@ -208,16 +233,15 @@ class DailyCostPolicyTests(unittest.TestCase):
         correct.assert_not_called()
         return result, process
 
-    def test_published_week_never_recalculates_implicitly(self):
+    def test_published_week_recalculates_normally(self):
         result, process = self.run_daily(published={'run_id': UUID(int=1)})
-        process.assert_not_called()
-        self.assertEqual(result.metrics['Weeks published'], 0)
-        self.assertEqual(result.metrics['Historical locked weeks modified'], 0)
+        process.assert_called_once()
+        self.assertEqual(result.metrics['Weeks published'], 1)
 
-    def test_non_wednesday_is_explicitly_ineligible(self):
+    def test_non_wednesday_recalculates(self):
         result, process = self.run_daily(day_offset=1)
-        process.assert_not_called()
-        self.assertEqual(result.status, 'SKIPPED')
+        process.assert_called_once()
+        self.assertEqual(result.status, 'SUCCESS')
 
     def test_wednesday_uses_existing_publication_without_backfill(self):
         result, process = self.run_daily()

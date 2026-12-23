@@ -59,6 +59,7 @@ class MenuActivePostgresTests(unittest.TestCase):
         query(schema)
         query('CREATE SCHEMA core; CREATE TABLE core.restaurants (id integer PRIMARY KEY)')
         query(Path('db_utils/schema/core_menu_item_mapping.sql').read_text())
+        query(Path('db_utils/schema/menu_name_review_migration.sql').read_text())
         query('INSERT INTO core.restaurants VALUES (1)')
         query('INSERT INTO r365.menu_items (id, name) VALUES (%s, %s), (%s, %s)',
               (item_id, 'Casual - Burger', old_id, 'Steakhouse - FRIED'))

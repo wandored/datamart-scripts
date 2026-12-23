@@ -1,3 +1,4 @@
+-- LEGACY REFERENCE ONLY: retired by reporting_weekly_cost_recalculation_migration.sql.
 -- Read-only DataMart-V2 acceptance. Add original_run_id predicates for large histories.
 BEGIN TRANSACTION READ ONLY;
 -- Deadlines use core.calendar and local calendar days, including DST boundaries.

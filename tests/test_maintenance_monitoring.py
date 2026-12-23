@@ -177,9 +177,9 @@ class MonitoringTests(unittest.TestCase):
             (['--skip', 'weekly-recipe-costs'], [s.identifier for s in runner.select_modules(REGISTRY) if s.identifier != 'weekly-recipe-costs']),
             (['--menu-item'], ['update-menu-csvs', 'menu-mapping', 'refresh-reporting']),
             (['--meuu-item'], ['update-menu-csvs', 'menu-mapping', 'refresh-reporting']),
-            (['--recipe-update'], ['update-recipe-csvs', 'refresh-reporting', 'current-costs', 'audit-recipes']),
-            (['--freeze'], ['weekly-recipe-costs']),
-            (['--freeze', '--menu-item', '--recipe-update'], ['weekly-recipe-costs', 'update-recipe-csvs', 'update-menu-csvs', 'menu-mapping', 'refresh-reporting', 'current-costs', 'audit-recipes']),
+            (['--recipe-update'], ['update-recipe-csvs', 'refresh-reporting', 'weekly-recipe-costs', 'audit-recipes']),
+            (['--freeze'], ['refresh-reporting', 'weekly-recipe-costs']),
+            (['--freeze', '--menu-item', '--recipe-update'], ['update-recipe-csvs', 'update-menu-csvs', 'menu-mapping', 'refresh-reporting', 'weekly-recipe-costs', 'audit-recipes']),
             (['--budget-year', '2026', '--allow-large-reduction', '--verbose'], [s.identifier for s in runner.select_modules(REGISTRY, budget_year='2026')]),
         ]
         for args, names in cases:
@@ -427,21 +427,21 @@ with patch.object(monitoring, 'load_database_parameters', return_value={}), \\
         with patch.object(weekly, 'DatabaseConnection') as connection, \
                 patch.object(weekly, 'load_database_parameters', return_value={}), \
                 patch.object(weekly, 'datetime') as clock, \
-                patch.object(weekly, 'process_week', return_value={'skipped': True}):
+                patch.object(weekly, 'process_week', return_value={'recipe_records': 1}):
             connection.return_value.__enter__.return_value = db
             clock.now.return_value = WEDNESDAY
             db.fetchone.return_value = {'run_id': 'synthetic'}
-            self.assertEqual(weekly.run_module(RunOptions()).outcome_code, 'ALREADY_PUBLISHED')
+            self.assertEqual(weekly.run_module(RunOptions()).metrics['Weeks published'], 1)
             # Real execute_module promotes SUCCESS with warnings to WARNING.
             spec = next(s for s in REGISTRY if s.identifier == 'weekly-recipe-costs')
             result = ORIGINAL_EXECUTE(spec, RunOptions())
             self.assertEqual((result.status, monitoring.outcome(result)),
-                             ('WARNING', ('success', 'ALREADY_PUBLISHED')))
+                             ('SUCCESS', ('success', None)))
             db.fetchone.return_value = None
             clock.now.return_value = WEDNESDAY + timedelta(days=1)
-            self.assertEqual(weekly.run_module(RunOptions()).outcome_code, 'NOT_ELIGIBLE')
+            self.assertEqual(weekly.run_module(RunOptions()).metrics['Weeks published'], 1)
             clock.now.return_value = WEDNESDAY
-            self.assertEqual(weekly.run_module(RunOptions()).outcome_code, 'NO_CHANGE')
+            self.assertIsNone(weekly.run_module(RunOptions()).outcome_code)
         with patch.object(templates, 'DOWNLOADS') as directory:
             directory.__truediv__.return_value.exists.return_value = False
             result = templates.run_module(RunOptions())
@@ -460,11 +460,11 @@ with patch.object(monitoring, 'load_database_parameters', return_value={}), \\
                     return ModuleResult(spec.identifier, 'FAILED' if failed and len(names) == 1 else 'SUCCESS')
                 self.execute.side_effect = execute
                 # Independent modules remain eligible even when the first fails.
-                args = ['--only', 'weekly-recipe-costs,update-menu-csvs,menu-mapping']
+                args = ['--only', 'update-recipe-csvs,update-menu-csvs,menu-mapping']
                 with patch.object(monitoring, 'uuid4', side_effect=OSError('private entropy failure')) as uuid:
                     self.assertEqual(runner.main(args), int(failed))
                 uuid.assert_called_once()
-                self.assertEqual(names, ['weekly-recipe-costs', 'update-menu-csvs', 'menu-mapping'])
+                self.assertEqual(names, ['update-recipe-csvs', 'update-menu-csvs', 'menu-mapping'])
                 self.assertEqual(self.db.statements, [])
                 self.config.assert_not_called()
                 self.factory.assert_not_called()
@@ -531,9 +531,9 @@ with patch.object(monitoring, 'load_database_parameters', return_value={}), \\
                     else:
                         target = patch.object(monitoring, 'outcome', side_effect=ValueError('private classification failure'))
                     with target as failing:
-                        self.assertEqual(runner.main(['--only', 'weekly-recipe-costs,update-menu-csvs,menu-mapping']), int(failed))
+                        self.assertEqual(runner.main(['--only', 'update-recipe-csvs,update-menu-csvs,menu-mapping']), int(failed))
                     self.assertEqual(failing.call_count, 3 if failing_helper == 'now' else 1)
-                    self.assertEqual(names, ['weekly-recipe-costs', 'update-menu-csvs', 'menu-mapping'])
+                    self.assertEqual(names, ['update-recipe-csvs', 'update-menu-csvs', 'menu-mapping'])
                     self.assertEqual(self.parent()['status'], 'running')
                     self.assertEqual(self.errors.getvalue().count('WARNING:'), 1)
                     self.assertNotIn('private', self.errors.getvalue())

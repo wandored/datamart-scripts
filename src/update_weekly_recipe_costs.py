@@ -1,8 +1,7 @@
-"""Publish weekly DataMart-V2 costs; explicitly audit price corrections within six days."""
+"""Recalculate fiscal costs using current recipes at historical ingredient prices."""
 
 import argparse
-from datetime import datetime
-from decimal import Decimal
+from datetime import datetime, timedelta
 import json
 import sys
 from time import perf_counter
@@ -16,11 +15,12 @@ from db_utils.dbconnect import DatabaseConnection
 from db_utils.v2_config import ConfigurationError, load_database_parameters
 from src.weekly_cost_source import LOCK_KEY, SOURCE_SQL, SQL_ROOT
 
-CALCULATION_VERSION = 'weekly-cost-v2-scoped'
+CALCULATION_VERSION = 'weekly-cost-v4-repeatable'
 DEFAULT_STATEMENT_TIMEOUT_SECONDS = 300
 FROZEN = 'FROZEN_WEEKLY_SNAPSHOT'
 ESTIMATE = 'CURRENT_RECIPE_HISTORICAL_PRICES'
-CALCULATE_SQL = (SQL_ROOT / 'calculate.sql').read_text()
+CALCULATE_SQL = (SQL_ROOT / 'calculate.sql').read_text().replace(
+    '\n-- COMPANY_PRICES\n', (SQL_ROOT / 'company_prices.sql').read_text())
 SUMMARY_SQL = (SQL_ROOT / 'summary.sql').read_text()
 PUBLISH_SQL = (SQL_ROOT / 'publish.sql').read_text()
 SOURCE_TABLE_LOCK = '''LOCK TABLE r365.recipe_items, r365.ingredients, r365.purchase_items,
@@ -55,57 +55,52 @@ def timed_execute(db, stage, query, params=None):
     print(f'  {stage}: finished in {perf_counter() - started:.1f}s', flush=True)
 
 
-def select_weeks(rows, today, *, year=None, periods=None, week=None, backfill=False):
-    """Select calendar-defined ranges. Date arithmetic validates, never generates weeks."""
-    if (periods or week is not None or backfill) and year is None:
-        raise ValueError('--year is required for fiscal selectors or backfill')
+def select_weeks(rows, today, *, year=None, periods=None, week=None, backfill=False,
+                 current_week=False):
+    """Resolve date/explicit selectors against the authoritative fiscal calendar.
+
+    backfill is retained as a deprecated no-op for existing callers.
+    """
+    if (periods or week is not None) and year is None:
+        raise ValueError('--year is required for fiscal selectors')
     if week is not None and (not periods or len(periods) != 1):
         raise ValueError('--week requires exactly one --period')
-    completed = [r for r in rows if r['week_end'] < today]
-    if not completed:
-        raise ValueError('No completed fiscal week in core.calendar')
-    latest = max(completed, key=lambda r: r['week_end'])
+    if current_week and year is not None:
+        raise ValueError('--current-week cannot be combined with fiscal selectors')
+    target = today if current_week else today - timedelta(days=3)
     selected = [r for r in rows if r['year'] == year
                 and (not periods or r['period'] in periods)
-                and (week is None or r['week'] == week)] if year else [latest]
+                and (week is None or r['week'] == week)] if year is not None else [
+                    r for r in rows if r['week_start'] <= target <= r['week_end']]
     if not selected or (periods and set(periods) - {r['period'] for r in selected}):
         raise ValueError('Requested fiscal range is absent from core.calendar')
-    if not backfill and len(selected) != 1:
-        raise ValueError('Use --backfill for a fiscal year or period range')
+    selected = [r for r in selected if r['week_start'] <= today]
+    if not selected:
+        raise ValueError('Requested range contains only future fiscal weeks')
     for row in selected:
-        if row['week_end'] >= today:
-            raise ValueError('Incomplete or future fiscal weeks cannot be calculated')
         if (row['days'] != 7 or row['distinct_days'] != 7 or row['indexes'] != 1
                 or not row['valid_bounds'] or not row['matching_bounds']
                 or (row['week_end'] - row['week_start']).days != 6
                 or row['week_start'].weekday() != 2 or row['week_end'].weekday() != 1):
             raise ValueError('Fiscal week is not a complete Wednesday–Tuesday calendar range')
-    if not backfill and selected[0]['week_end'] != latest['week_end']:
-        raise ValueError('Historical weeks require --backfill; current recipes are estimates')
-    return selected
+    return sorted(selected, key=lambda r: r['week_start'])
 
 
-def validate_source(state, fingerprint, fiscal_week, now, backfill):
-    if (state['refreshed_at'] is None or state['refreshed_revision'] != state['revision']
+def validate_source(state, fingerprint, fiscal_week=None, now=None, backfill=False):
+    if (not state or state['refreshed_at'] is None
+            or state['refreshed_revision'] != state['revision']
             or state['source_fingerprint'] != fingerprint):
         raise ValueError('Recipe reporting provenance is stale; run src.refresh_reporting first')
-    if not backfill:
-        if now.weekday() != 2:
-            raise ValueError('Frozen publication is allowed only on Wednesday in America/New_York')
-        if state['changed_at'].astimezone(ZoneInfo('America/New_York')).date() > fiscal_week['week_end']:
-            raise ValueError('Recipe/menu source changed after cutoff; use an explicitly labeled backfill')
-        if state['refreshed_at'].astimezone(ZoneInfo('America/New_York')).date() > fiscal_week['week_end']:
-            raise ValueError('Reporting refresh occurred after cutoff; historical composition is unverifiable')
 
 
 def insert_run(db, params, state, source, basis):
     db.execute('''INSERT INTO reporting.weekly_cost_runs
       (run_id, fiscal_year, fiscal_period, fiscal_week, week_index, week_start, week_end,
        execution_status, calculation_version, snapshot_basis, composition_verified,
-       source_revision, source_changed_at, source_refreshed_at, source_fingerprint, source_document)
+       source_revision, source_changed_at, source_refreshed_at, source_fingerprint, source_document, price_cutoff)
       VALUES (%(run_id)s, %(year)s, %(period)s, %(week)s, %(week_index)s, %(week_start)s, %(week_end)s,
               'RUNNING', %(version)s, %(basis)s, %(verified)s, %(revision)s, %(changed_at)s,
-              %(refreshed_at)s, %(fingerprint)s, %(document)s)''',
+              %(refreshed_at)s, %(fingerprint)s, %(document)s, %(price_cutoff)s)''',
       dict(params, version=CALCULATION_VERSION, basis=basis, verified=basis == FROZEN,
            revision=state['revision'], changed_at=state['changed_at'], refreshed_at=state['refreshed_at'],
            fingerprint=source['fingerprint'], document=Json(source['document'])))
@@ -154,14 +149,14 @@ def publish_recipe_lines(db, statement):
 
 
 def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, backfill=False, now=None,
-                 statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS):
+                 statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS, verbose=False):
     if restaurant_id is not None and not dry_run:
         raise ValueError('Restaurant-specific calculation is restricted to --dry-run')
     params = dict(fiscal_week, run_id=uuid4(), restaurant_id=restaurant_id)
-    basis = ESTIMATE if backfill else FROZEN
+    basis = ESTIMATE
     failure = None
     print(f"Week {params['year']}/{params['period']}/{params['week']} "
-          f"({'dry-run' if dry_run else 'publication'}), cutoff={params['week_end']}; "
+          f"({'dry-run' if dry_run else 'publication'}), week_end={params['week_end']}; "
           f"statement timeout={statement_timeout_seconds}s", flush=True)
     with DatabaseConnection(connection_parameters=parameters) as db:
         if dry_run:
@@ -171,16 +166,9 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
             # READ COMMITTED ensures a waiter sees the winner after acquiring this lock.
             db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK_KEY,))
             db.execute(SOURCE_TABLE_LOCK)
-        db.execute('''SELECT run_id, snapshot_basis FROM reporting.weekly_cost_runs
-                      WHERE fiscal_year=%s AND fiscal_period=%s AND fiscal_week=%s
-                      AND execution_status='PUBLISHED' ''',
-                   (params['year'], params['period'], params['week']))
-        published = db.fetchone()
-        if published:
-            print(f"Week {params['year']}/{params['period']}/{params['week']} already published "
-                  f"({published['snapshot_basis']}); skipped.")
-            return {'skipped': True}
-        now = now or datetime.now(ZoneInfo('America/New_York'))
+        now = (now or datetime.now(ZoneInfo('America/New_York'))).astimezone(ZoneInfo('America/New_York'))
+        params['price_cutoff'] = min(now.date(), params['week_end'])
+        print(f"  Effective price cutoff: {params['price_cutoff']}", flush=True)
         # Every effective source write must update this row before committing.
         # Holding FOR SHARE keeps committed sources stable without source write grants.
         db.execute('SELECT * FROM reporting.weekly_cost_source_state WHERE id' +
@@ -190,17 +178,11 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
             raise ValueError('Missing weekly cost provenance state')
         timed_execute(db, 'Source provenance', SOURCE_SQL)
         source = db.fetchone()
-        validate_source(state, source['fingerprint'], fiscal_week, now, backfill or dry_run)
-        if dry_run and not backfill:
-            try:
-                validate_source(state, source['fingerprint'], fiscal_week, now, False)
-            except ValueError as error:
-                basis = ESTIMATE
-                print(f'Preview only; frozen publication unavailable: {error}')
+        validate_source(state, source['fingerprint'])
         # Recheck fiscal validity within each week transaction (including direct callers).
         db.execute(CALENDAR_SQL)
         checked = select_weeks(db.fetchall(), now.date(), year=params['year'], periods=[params['period']],
-                               week=params['week'], backfill=backfill)
+                               week=params['week'])
         if any(checked[0][k] != params[k] for k in ('week_start', 'week_end', 'week_index')):
             raise ValueError('Fiscal calendar changed during execution')
         if not dry_run:
@@ -211,6 +193,8 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
             query = CALCULATE_SQL + writes + SUMMARY_SQL
             timed_execute(db, 'Ingredient and recipe calculation', query, params)
             summary = dict(db.fetchone())
+            if summary['recipe_records'] != summary['expected_recipe_records']:
+                raise ValueError('Mapped recipe coverage is incomplete; publication refused')
             if not summary['restaurants_processed'] or not summary['recipe_records']:
                 raise ValueError('No eligible restaurants or recipes; publication refused')
             if not dry_run:
@@ -219,13 +203,20 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
                         publish_recipe_lines(db, statement)
                     else:
                         timed_execute(db, 'Publish ' + table, statement)
+                        expected = summary[{'weekly_ingredient_cost': 'ingredient_records',
+                                            'weekly_recipe_cost': 'recipe_records',
+                                            'weekly_menu_recipe_assignment': 'assignment_records'}[table]]
+                        if db.cur.rowcount != expected:
+                            raise ValueError(f'{table}: inserted row count mismatch')
+                db.execute('SELECT reporting.supersede_weekly_publication(%s)', (params['run_id'],))
                 db.execute('''UPDATE reporting.weekly_cost_runs SET execution_status='PUBLISHED',
+                  is_current=true, price_cutoff=%(price_cutoff)s,
                   completed_at=clock_timestamp(), restaurants_processed=%(restaurants_processed)s,
                   ingredient_records=%(ingredient_records)s, recipe_records=%(recipe_records)s,
                   complete_recipe_count=%(complete_recipe_count)s,
                   incomplete_recipe_count=%(incomplete_recipe_count)s, missing_price_count=%(missing_price_count)s,
                   cost_source_distribution=%(distribution)s WHERE run_id=%(run_id)s''',
-                  dict(summary, run_id=params['run_id'], distribution=Json(summary['cost_source_distribution'])))
+                  dict(summary, run_id=params['run_id'], price_cutoff=params['price_cutoff'], distribution=Json(summary['cost_source_distribution'])))
         except Exception as error:
             if dry_run:
                 raise
@@ -237,90 +228,20 @@ def process_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, 
     if failure:
         raise failure
     print(f"{'Dry run' if dry_run else 'Published'} {params['year']}/{params['period']}/{params['week']} "
-          f"{basis} run_id={params['run_id']}: {json.dumps(summary, default=str, sort_keys=True)}")
+          f"{basis} run_id={params['run_id']}")
+    if verbose:
+        print(json.dumps(summary, default=str, sort_keys=True))
     return summary
-
-
-def validate_correction_window(fiscal_week, now):
-    days = (now.astimezone(ZoneInfo('America/New_York')).date() - fiscal_week['week_end']).days
-    if not 1 <= days <= 6:
-        raise ValueError('Published week is outside the six-day correction window')
 
 
 def correct_week(parameters, fiscal_week, *, dry_run=False, restaurant_id=None, reason=None,
                  statement_timeout_seconds=DEFAULT_STATEMENT_TIMEOUT_SECONDS):
-    if not dry_run and (not reason or not reason.strip()):
-        raise ValueError('--reason is required to publish a correction')
-    with DatabaseConnection(connection_parameters=parameters) as db:
-        if dry_run:
-            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        configure_timeout(db, statement_timeout_seconds)
-        if not dry_run:
-            db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK_KEY,))
-        db.execute("SELECT clock_timestamp() AS now")
-        now = db.fetchone()['now']
-        db.execute(CALENDAR_SQL)
-        checked = select_weeks(db.fetchall(), now.astimezone(ZoneInfo('America/New_York')).date(),
-                               year=fiscal_week['year'], periods=[fiscal_week['period']],
-                               week=fiscal_week['week'], backfill=True)[0]
-        validate_correction_window(checked, now)
-        db.execute("""SELECT run_id, week_end FROM reporting.weekly_cost_runs
-                      WHERE fiscal_year=%s AND fiscal_period=%s AND fiscal_week=%s
-                        AND execution_status='PUBLISHED'""",
-                   (checked['year'], checked['period'], checked['week']))
-        original = db.fetchone()
-        if not original:
-            raise ValueError('Correction requires an existing published weekly snapshot')
-        if original['week_end'] != checked['week_end']:
-            raise ValueError('Fiscal calendar no longer matches the published cutoff')
-        db.execute('SELECT reporting.check_weekly_correction_window(%s)', (original['run_id'],))
-        if restaurant_id is not None:
-            db.execute('SELECT 1 FROM reporting.weekly_recipe_cost WHERE run_id=%s AND restaurant_id=%s LIMIT 1',
-                       (original['run_id'], restaurant_id))
-            if not db.fetchone():
-                raise ValueError('Restaurant is absent from the published snapshot')
-        params = dict(checked, original_run_id=original['run_id'], restaurant_id=restaurant_id)
-        query = (SQL_ROOT / 'correct.sql').read_text()
-        # Keep PostgreSQL numeric JSON intact for publication; Python floats would lose precision.
-        timed_execute(db, 'Correction comparison',
-                      "SELECT COALESCE(jsonb_agg(changes) FILTER (WHERE changed), '[]'::jsonb)::text AS changes, "
-                      "COALESCE(jsonb_agg(changes), '[]'::jsonb)::text AS preview FROM (" +
-                      query + ') changes', params)
-        comparison = db.fetchone()
-        records = comparison['changes']
-        changes = json.loads(records, parse_float=Decimal)
-        for change in json.loads(comparison['preview'], parse_float=Decimal):
-            old, new = change['previous'], change['proposed']
-            if change['table'] == 'weekly_recipe_ingredient_cost':
-                continue
-            recipe = change['table'] == 'weekly_recipe_cost'
-            field = 'recipe_cost' if recipe else 'selected_unit_cost'
-            difference = None if old[field] is None or new[field] is None else new[field] - old[field]
-            print(json.dumps(dict(record=change['table'], restaurant_id=old['restaurant_id'],
-                name=old['recipe_name' if recipe else 'item_name'],
-                id=old['recipe_id' if recipe else 'item_id'], previous_cost=old[field],
-                proposed_cost=new[field], difference=difference,
-                previous_source=old.get('cost_source'), proposed_source=new.get('cost_source'),
-                previous_invoice_cost=old.get('invoice_unit_cost'), proposed_invoice_cost=new.get('invoice_unit_cost'),
-                previous_status=old['calculation_status'], proposed_status=new['calculation_status'],
-                previous_complete=old.get('recipe_complete'), proposed_complete=new.get('recipe_complete'),
-                previous_known_subtotal=old.get('known_subtotal'), proposed_known_subtotal=new.get('known_subtotal'),
-                inventory_masks_corrected_invoice=change['inventory_masks_invoice']), default=str, sort_keys=True))
-        if not changes:
-            print('No changed records; correction skipped.')
-            return {'skipped': True}
-        correction_id = uuid4()
-        if not dry_run:
-            db.execute('SELECT reporting.publish_weekly_correction(%s,%s,%s,%s::jsonb)',
-                       (original['run_id'], correction_id, reason.strip(), records))
-        print(f"{'Dry run' if dry_run else 'Published correction'}: {len(changes)} changed records; "
-              f"original_run_id={original['run_id']}" +
-              ('' if dry_run else f'; correction_id={correction_id}'))
-        return {'changed_records': len(changes), 'dry_run': dry_run}
+    """Deprecated compatibility entry point: perform a complete recalculation."""
+    return process_week(parameters, fiscal_week, dry_run=dry_run, restaurant_id=restaurant_id,
+                        statement_timeout_seconds=statement_timeout_seconds)
 
 
 def _run_daily(options):
-    """Daily policy: publish once when eligible; never implicitly correct or backfill."""
     from src.maintenance_results import ModuleResult
     parameters = load_database_parameters()
     now = datetime.now(ZoneInfo('America/New_York'))
@@ -328,26 +249,17 @@ def _run_daily(options):
         db.execute('SET TRANSACTION READ ONLY')
         configure_timeout(db, DEFAULT_STATEMENT_TIMEOUT_SECONDS)
         db.execute(CALENDAR_SQL)
-        fiscal_week = select_weeks(db.fetchall(), now.date())[0]
-        db.execute("""SELECT run_id FROM reporting.weekly_cost_runs
-                      WHERE fiscal_year=%s AND fiscal_period=%s AND fiscal_week=%s
-                        AND execution_status='PUBLISHED'""",
-                   (fiscal_week['year'], fiscal_week['period'], fiscal_week['week']))
-        published = db.fetchone()
-    metrics = {'Fiscal week': f"{fiscal_week['year']}/{fiscal_week['period']}/{fiscal_week['week']}",
-               'Historical locked weeks modified': 0}
-    if published:
-        return ModuleResult('weekly-recipe-costs', metrics={**metrics, 'Weeks published': 0},
-                            outcome_code='ALREADY_PUBLISHED',
-                            warnings=['Week already published; explicit --correct with an audit reason is required for eligible price corrections.'])
-    if now.weekday() != 2 and not options.dry_run:
-        return ModuleResult('weekly-recipe-costs', 'SKIPPED', metrics=metrics,
-                            outcome_code='NOT_ELIGIBLE',
-                            warnings=['No published snapshot for the latest completed week. Frozen publication is Wednesday-only; review explicit backfill policy.'])
-    summary = process_week(parameters, fiscal_week, dry_run=options.dry_run, now=now)
-    return ModuleResult('weekly-recipe-costs', outcome_code='NO_CHANGE' if summary.get('skipped') else None,
-                        metrics={**metrics, **summary,
-                        'Weeks published': int(not options.dry_run and not summary.get('skipped'))})
+        weeks = select_weeks(db.fetchall(), now.date(), year=options.year,
+                             periods=options.periods, week=options.week,
+                             current_week=options.current_week)
+    summaries = []
+    for fiscal_week in weeks:
+        summary = process_week(parameters, fiscal_week, dry_run=options.dry_run, now=now, verbose=options.verbose)
+        summaries.append({**summary, 'Fiscal week':
+                          f"{fiscal_week['year']}/{fiscal_week['period']}/{fiscal_week['week']}"})
+    return ModuleResult('weekly-recipe-costs', metrics={
+        'Weeks published': 0 if options.dry_run else len(summaries),
+        'Week results': summaries})
 
 def run_module(options):
     from src.maintenance_results import ModuleResult
@@ -360,8 +272,10 @@ def run_module(options):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--correct', action='store_true', help='Correct published prices within six days')
-    parser.add_argument('--reason', help='Required audit reason for correction publication')
+    parser.add_argument('--verbose', action='store_true')
+    parser.add_argument('--correct', action='store_true', help='Deprecated alias for full recalculation')
+    parser.add_argument('--reason', help='Deprecated; no reason is required for recalculation')
+    parser.add_argument('--current-week', action='store_true')
     parser.add_argument('--year', type=int)
     parser.add_argument('--period', type=int, nargs='+', help='One or more fiscal periods')
     parser.add_argument('--week', type=int)
@@ -369,18 +283,14 @@ def main(argv=None):
     parser.add_argument('--statement-timeout-seconds', type=int,
                         default=DEFAULT_STATEMENT_TIMEOUT_SECONDS,
                         help='Maximum duration per SQL statement (default: 300 seconds)')
-    parser.add_argument('--backfill', action='store_true', help='Current recipes at historical prices; estimates')
+    parser.add_argument('--backfill', action='store_true', help='Deprecated no-op; all historical ranges are recalculable')
     args = parser.parse_args(argv)
     if args.statement_timeout_seconds <= 0:
         parser.error('--statement-timeout-seconds must be positive')
-    if args.correct and (args.backfill or args.year is None or not args.period or len(args.period) != 1 or args.week is None):
-        parser.error('--correct requires explicit --year, one --period and --week; excludes --backfill')
-    if args.correct and not args.dry_run and (not args.reason or not args.reason.strip()):
-        parser.error('--correct publication requires --reason')
-    if args.reason and not args.correct:
-        parser.error('--reason requires --correct')
-    if args.restaurant_id is not None and not args.dry_run and not args.correct:
+    if args.restaurant_id is not None and not args.dry_run:
         parser.error('--restaurant-id requires --dry-run')
+    if args.backfill or args.correct or args.reason:
+        print('WARNING: --backfill, --correct and --reason are deprecated; using normal full recalculation.')
     try:
         parameters = load_database_parameters()
         now = datetime.now(ZoneInfo('America/New_York'))
@@ -389,14 +299,10 @@ def main(argv=None):
             configure_timeout(db, args.statement_timeout_seconds)
             db.execute(CALENDAR_SQL)
             weeks = select_weeks(db.fetchall(), now.date(), year=args.year, periods=args.period,
-                                 week=args.week, backfill=args.backfill or args.correct)
+                                 week=args.week, current_week=args.current_week)
         for fiscal_week in weeks:
-            if args.correct:
-                correct_week(parameters, fiscal_week, dry_run=args.dry_run, restaurant_id=args.restaurant_id,
-                             reason=args.reason, statement_timeout_seconds=args.statement_timeout_seconds)
-                continue
             process_week(parameters, fiscal_week, dry_run=args.dry_run, restaurant_id=args.restaurant_id,
-                         backfill=args.backfill, statement_timeout_seconds=args.statement_timeout_seconds)
+                         statement_timeout_seconds=args.statement_timeout_seconds, verbose=args.verbose)
     except KeyboardInterrupt:
         print('Weekly cost processing canceled; no partial week published. '
               'Earlier completed weeks remain published.', file=sys.stderr)

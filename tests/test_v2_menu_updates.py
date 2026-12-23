@@ -46,6 +46,7 @@ class V2MenuUpdateTests(unittest.TestCase):
         self.connection.cursor.return_value.fetchall.return_value = []
         self.connect = self.enterContext(patch(
             'db_utils.dbconnect.psycopg2.connect', return_value=self.connection))
+        self.enterContext(patch('src.menu_item_matching.observe_names', return_value=[]))
         self.execute = self.enterContext(patch('db_utils.dbconnect.execute_values'))
         self.enterContext(patch.object(sql.Composed, 'as_string', render_sql))
 
@@ -128,6 +129,8 @@ class V2MappingTests(unittest.TestCase):
         self.sources = ([toast], [dict(id=UUID(int=1), name='Casual - Burger')],
                         [dict(pos_item_id=1000, menu_item='Casual - Burger')], [], True)
         self.enterContext(patch.object(mapping.matching, 'source_warnings', return_value=[]))
+        for helper in ('historical_name_evidence','read_name_changes','observe_names'):
+            self.enterContext(patch.object(mapping.matching,helper,return_value=[]))
         self.read = self.enterContext(patch.object(mapping.matching, 'read_sources', return_value=self.sources))
         self.write = self.enterContext(patch.object(mapping.matching, 'write_mappings', return_value=1))
 
@@ -141,6 +144,40 @@ class V2MappingTests(unittest.TestCase):
         self.assertIn('matched', self.report.read_text())
         self.assertIn('recipe_id|category_1|category_2|category_3', self.items_report.read_text())
         self.assertIn('Burger | Casual - Burger | MISSING', output.getvalue())
+
+    def test_categorized_abacus_diagnostics_stay_in_csv_not_console(self):
+        toasts, menus, _, _, _ = self.sources
+        toasts[0].update(toast_name='Abacus XXIV Cabernet', concept='Steakhouse')
+        menus[0].update(name='Steakhouse - Abacus XXIV Cabernet',
+                        category_2='Wine', recipe_id=UUID(int=9))
+        self.read.return_value = (toasts, menus, [], [], True)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            mapping.main(['--dry-run', '--report', str(self.report),
+                          '--items-report', str(self.items_report)])
+        self.assertNotIn('Abacus XXIV Cabernet', output.getvalue())
+        self.assertNotIn('MENU ITEMS REQUIRING', output.getvalue())
+        actions = self.items_report.with_name(self.items_report.stem + '_actions.csv')
+        self.assertIn('Steakhouse - Abacus XXIV Cabernet', actions.read_text())
+
+    def test_open_food_name_evidence_is_csv_only(self):
+        toasts, menus, _, _, _ = self.sources
+        toasts[0]['toast_name'] = 'Open Food'
+        menus[0].update(name='Casual - Open Food', category_2='Food')
+        self.read.return_value = (toasts, menus, [], [], True)
+        change = dict(source_system='Toast', source_id=str(UUID(int=4)),
+                      restaurant_key=str(UUID(int=3)), previous_name='Custom dinner',
+                      current_name='Open Food', evidence='Historical sales label')
+        output = io.StringIO()
+        with patch.object(mapping.matching, 'historical_name_evidence', return_value=[change]):
+            with redirect_stdout(output):
+                mapping.main(['--dry-run', '--report', str(self.report),
+                              '--items-report', str(self.items_report)])
+        self.assertNotIn('MENU ITEM NAME CHANGES', output.getvalue())
+        self.assertNotIn('Custom dinner', output.getvalue())
+        actions = self.items_report.with_name(self.items_report.stem + '_actions.csv')
+        self.assertIn('Custom dinner', actions.read_text())
+        self.assertIn('Open Food', actions.read_text())
 
     def test_preview_reads_only_and_missing_table_blocks_writes(self):
         self.read.return_value = (*self.sources[:4], False)

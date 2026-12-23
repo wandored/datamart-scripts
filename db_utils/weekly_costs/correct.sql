@@ -1,3 +1,4 @@
+-- LEGACY REFERENCE ONLY: retired by reporting_weekly_cost_recalculation_migration.sql.
 -- Set-based costing; the only source precedence policy is in selected_prices.
 WITH original AS MATERIALIZED (
     SELECT * FROM reporting.weekly_cost_runs WHERE run_id = %(original_run_id)s

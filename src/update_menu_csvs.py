@@ -11,11 +11,18 @@ from db_utils.v2_config import ConfigurationError, load_database_parameters
 from src.r365_sync.writing import write_to_db
 
 
-def change_counts(db, label, table, frame):
+def change_counts(db, label, table, frame, *, changes=None):
     """Compare the locked snapshot; count changed values separately from upsert attempts."""
     db.execute(sql.SQL('SELECT {} FROM {}').format(
         sql.SQL(', ').join(map(sql.Identifier, frame.columns)), sql.Identifier('r365', table)))
     old = {row['id']: dict(row) for row in db.fetchall()}
+    if changes is not None:
+        from src.menu_item_matching import observe_names
+        name_column = 'name' if table == 'menu_items' else 'pos_item_name'
+        id_column = 'id' if table == 'menu_items' else 'pos_item_id'
+        changes.extend(observe_names(db, 'R365 menu' if table == 'menu_items' else 'R365 POS',
+            [(r[id_column], '', r[name_column]) for r in frame.to_dict('records')],
+            previous={(str(r[id_column]), ''): r[name_column] for r in old.values()}))
     added = updated = unchanged = 0
     for row in frame.to_dict('records'):
         previous = old.get(row['id'])
@@ -29,7 +36,7 @@ def change_counts(db, label, table, frame):
             f'{label} records unchanged': unchanged}
 
 
-def update_menu_csvs(menu_items_path, pos_items_path, *, dry_run=False):
+def update_menu_csvs(menu_items_path, pos_items_path, *, dry_run=False, name_changes=None):
     # Validate both exports before changing either table.
     menus = get_menu_items_csv(menu_items_path)
     positions = get_pos_items_csv(pos_items_path)
@@ -43,12 +50,13 @@ def update_menu_csvs(menu_items_path, pos_items_path, *, dry_run=False):
     # A nonempty, complete MenuItems export defines the current active set.
     menus['is_active'] = True
     deactivated = []
+    changes = []
     parameters = load_database_parameters()
     with DatabaseConnection(connection_parameters=parameters) as db:
         # Serialize menu snapshots so concurrent imports cannot mix active sets.
         db.execute('LOCK TABLE r365.menu_items, r365.pos_items IN SHARE ROW EXCLUSIVE MODE')
         for label, table, frame in (('Menu', 'menu_items', menus), ('POS', 'pos_items', positions)):
-            counts.update(change_counts(db, label, table, frame))
+            counts.update(change_counts(db, label, table, frame, changes=changes))
         menu_count = write_to_db(menus, "menu_items", "r365", db=db)
         pos_count = write_to_db(positions, "pos_items", "r365", db=db)
         db.execute('''
@@ -58,6 +66,16 @@ def update_menu_csvs(menu_items_path, pos_items_path, *, dry_run=False):
             RETURNING id, name
         ''', (menus['id'].tolist(),))
         deactivated = db.fetchall()
+    from src.menu_item_matching import recipe_review_status
+    menu_by_id = {str(r['id']): r for r in menus.to_dict('records')}
+    for change in changes:
+        menu = menu_by_id.get(change['source_id'], {})
+        change.update(recipe_status=recipe_review_status(menu),
+                      category_2_status=menu.get('category_2') or 'MISSING',
+                      mapping_status='Review mapping reconciliation',
+                      r365_menu_item_id=change['source_id'] if change['source_system']=='R365 menu' else None)
+    if name_changes is not None:
+        name_changes.extend(changes)
     print(f"DataMart-V2 committed: menu_items upserted={menu_count:,}; "
           f"pos_items upserted={pos_count:,}; menu_items marked inactive={len(deactivated):,}.")
     for row in sorted(deactivated, key=lambda row: (row['name'] or '', str(row['id']))):
@@ -67,9 +85,11 @@ def update_menu_csvs(menu_items_path, pos_items_path, *, dry_run=False):
 
 def run_module(options):
     from src.maintenance_results import ModuleResult
+    changes = []
     counts = update_menu_csvs(DOWNLOADS / 'MenuItems.csv', DOWNLOADS / 'PosItems.csv',
-                              dry_run=options.dry_run)
-    return ModuleResult('update-menu-csvs', metrics=counts)
+                              dry_run=options.dry_run, name_changes=changes)
+    # Mapping produces the enriched review after import; retain import evidence in monitoring.
+    return ModuleResult('update-menu-csvs', metrics={**counts, 'Name changes': changes})
 
 
 def main(argv=None):

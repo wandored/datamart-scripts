@@ -26,8 +26,6 @@ class ModuleSpec:
 
 
 REGISTRY = (
-    # Frozen publication must precede source mutations: this is not current-recipe costing.
-    ModuleSpec('weekly-recipe-costs', 'Weekly Recipe Costs', 'src.update_weekly_recipe_costs', 10),
     ModuleSpec('update-recipe-csvs', 'Recipe CSV Update', 'src.update_recipe_csvs', 20),
     ModuleSpec('update-menu-csvs', 'Menu CSV Update', 'src.update_menu_csvs', 30),
     ModuleSpec('update-inventory-templates', 'Inventory Template CSV Update',
@@ -37,6 +35,8 @@ REGISTRY = (
     ModuleSpec('budget-update', 'Budget Update', 'src.budget-update', 50, enabled=False),
     ModuleSpec('refresh-reporting', 'Reporting Refresh', 'src.refresh_reporting', 60,
                dependencies=('update-recipe-csvs', 'update-menu-csvs', 'menu-mapping')),
+    ModuleSpec('weekly-recipe-costs', 'Weekly Recipe Costs', 'src.update_weekly_recipe_costs', 65,
+               dependencies=('refresh-reporting',)),
     ModuleSpec('audit-recipes', 'Recipe Audit', 'src.audit_recipes', 70,
                dependencies=('refresh-reporting',)),
 )

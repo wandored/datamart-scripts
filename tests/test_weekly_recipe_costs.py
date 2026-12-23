@@ -44,33 +44,27 @@ class FiscalWeekTests(unittest.TestCase):
         self.assertEqual(costs.select_weeks(rows, WEDNESDAY.date(), year=2026,
                                           periods=[12], backfill=True), rows[:1])
 
-    def test_future_or_incomplete_range_rejected_without_partial_selection(self):
-        for today in (date(2026, 12, 14), date(2026, 12, 15)):
-            with self.assertRaises(ValueError):
-                costs.select_weeks([calendar_week()], today, year=2026, backfill=True)
+    def test_future_excluded_current_allowed_and_incomplete_rejected(self):
+        rows = [calendar_week(), calendar_week(date(2026,12,16),week=2)]
+        self.assertEqual(costs.select_weeks(rows,date(2026,12,14),year=2026),rows[:1])
         with self.assertRaises(ValueError):
             costs.select_weeks([dict(calendar_week(), days=6)], WEDNESDAY.date())
 
     def test_missing_period_and_ambiguous_week_rejected(self):
         for options in (dict(year=2026, periods=[12], backfill=True),
-                        dict(year=2026, periods=[12, 13], week=1), dict(backfill=True)):
+                        dict(year=2026, periods=[12, 13], week=1)):
             with self.assertRaises(ValueError):
                 costs.select_weeks([calendar_week()], WEDNESDAY.date(), **options)
 
-    def test_historical_non_backfill_rejected(self):
-        rows = [calendar_week(date(2026, 12, 2), period=12), calendar_week()]
-        with self.assertRaisesRegex(ValueError, 'Historical'):
-            costs.select_weeks(rows, WEDNESDAY.date(), year=2026, periods=[12], week=1)
+    def test_historical_without_backfill(self):
+        rows = [calendar_week(date(2026,12,2),period=12),calendar_week()]
+        self.assertEqual(costs.select_weeks(rows,WEDNESDAY.date(),year=2026,periods=[12],week=1),rows[:1])
 
-    def test_midweek_and_new_definitions_cannot_be_frozen(self):
-        state = dict(revision=1, refreshed_revision=1, source_fingerprint='abc',
-                     refreshed_at=WEDNESDAY - timedelta(days=7), changed_at=WEDNESDAY - timedelta(days=7))
-        costs.validate_source(state, 'abc', calendar_week(), WEDNESDAY, False)
-        for now, changed in ((WEDNESDAY + timedelta(days=1), state['changed_at']),
-                             (WEDNESDAY, WEDNESDAY)):
-            with self.assertRaises(ValueError):
-                costs.validate_source(dict(state, changed_at=changed), 'abc', calendar_week(), now, False)
-        costs.validate_source(dict(state, changed_at=WEDNESDAY), 'abc', calendar_week(), WEDNESDAY, True)
+    def test_current_composition_and_refresh_are_valid_all_week(self):
+        state = dict(revision=1,refreshed_revision=1,source_fingerprint='abc',
+                     refreshed_at=WEDNESDAY,changed_at=WEDNESDAY)
+        for day in range(7):
+            costs.validate_source(state,'abc',calendar_week(),WEDNESDAY+timedelta(days=day))
 
     def test_fingerprint_and_refresh_revision_must_match(self):
         state = dict(revision=2, refreshed_revision=1, source_fingerprint='abc',
@@ -117,6 +111,7 @@ class WeeklyCostPostgresTests(unittest.TestCase):
                 cur.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(self.params['dbname'])))
         finally:
             admin.close()
+        self.addCleanup(self.remove_test_database)
         self.conn = psycopg2.connect(**self.params)
         self.addCleanup(self.conn.close)
         self.enterContext(redirect_stdout(io.StringIO()))
@@ -178,10 +173,25 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.execute('INSERT INTO r365.menu_items VALUES (%s,%s,\'Menu\',true)', (UUID(int=300), self.recipe))
         self.execute('INSERT INTO core.menu_item_mapping VALUES (1,%s,%s,123)', (UUID(int=301), UUID(int=300)))
         self.execute(Path('db_utils/schema/reporting_weekly_costs_migration.sql').read_text())
+        self.execute(Path('db_utils/schema/reporting_weekly_cost_corrections_migration.sql').read_text())
+        self.apply_recalculation_migration()
         self.execute(Path('db_utils/schema/r365_convert_uom_fast_paths_migration.sql').read_text())
         self.refresh()
         # Simulate provenance captured before cutoff; only this isolated fixture changes this state.
         self.execute("UPDATE reporting.weekly_cost_source_state SET changed_at='2026-12-09 12:00-05', refreshed_at='2026-12-09 12:01-05'")
+
+    def remove_test_database(self):
+        parameters = dict(self.params, dbname='postgres')
+        connection = psycopg2.connect(**parameters)
+        try:
+            connection.autocommit = True
+            with connection.cursor() as cursor:
+                cursor.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(self.params['dbname'])))
+        finally:
+            connection.close()
+
+    def apply_recalculation_migration(self):
+        self.execute(Path('db_utils/schema/reporting_weekly_cost_recalculation_migration.sql').read_text())
 
     def assign_recipe(self, recipe, restaurant=1):
         menu, button = uuid4(), uuid4()
@@ -279,12 +289,12 @@ class WeeklyCostPostgresTests(unittest.TestCase):
     def test_future_inventory_excluded(self):
         self.inventory(500, '2026-12-16'); self.run_week(); self.assertIsNone(self.ingredient()[2])
 
-    def test_missing_prices_retained_without_other_restaurant_prices(self):
-        self.invoice(10, restaurant=2)
-        summary = self.run_week()
-        self.assertEqual(summary['restaurants_processed'], 2)
-        self.assertEqual(self.ingredient()[2:], (None, 'MISSING'))
-        self.assertEqual(self.execute('SELECT recipe_cost,known_subtotal,recipe_complete FROM reporting.weekly_recipe_cost WHERE restaurant_id=1')[0], (None, Decimal(0), False))
+    def test_missing_local_prices_use_company_average(self):
+        self.invoice(10,restaurant=2)
+        summary=self.run_week()
+        self.assertEqual(summary['restaurants_processed'],2)
+        self.assertEqual(self.ingredient()[2:],(Decimal(10),'COMPANY_AVERAGE'))
+        self.assertEqual(self.execute('SELECT recipe_cost,contains_estimated_prices FROM reporting.weekly_recipe_cost'),[(Decimal(20),True)])
 
     def test_invalid_recipe_conversion_retains_null_full_cost(self):
         self.invoice(4)
@@ -306,16 +316,14 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.refresh(); self.run_week(backfill=True)
         self.assertEqual(self.execute("SELECT recipe_cost FROM reporting.weekly_recipe_cost WHERE restaurant_id=1 AND recipe_name='Nested'")[0][0], Decimal(12))
 
-    def test_rerun_backfill_and_historical_composition_protection(self):
+    def test_recalculation_uses_current_composition_and_retains_previous_rows(self):
         self.invoice(4); self.run_week()
         original = self.execute('SELECT * FROM reporting.weekly_recipe_ingredient_cost')
         self.execute('UPDATE r365.ingredients SET qty=100')
-        self.execute('UPDATE r365.menu_items SET recipe_id=NULL')
-        self.invoice(999); self.refresh()
-        self.assertEqual(self.run_week(backfill=True), {'skipped': True})
-        self.assertEqual(self.execute('SELECT * FROM reporting.weekly_recipe_ingredient_cost'), original)
-        self.assertEqual(self.execute('SELECT recipe_id FROM reporting.weekly_menu_recipe_assignment')[0][0], self.recipe)
-        self.assertEqual(self.execute('SELECT snapshot_basis FROM reporting.weekly_cost_runs')[0][0], costs.FROZEN)
+        self.refresh(); self.run_week()
+        self.assertEqual(self.execute('SELECT recipe_cost FROM reporting.weekly_recipe_cost c JOIN reporting.weekly_cost_runs r USING(run_id) WHERE r.is_current'),[(Decimal(200),)])
+        self.assertEqual(len(self.execute('SELECT * FROM reporting.weekly_recipe_ingredient_cost')),2)
+        self.assertIn(original[0],self.execute('SELECT * FROM reporting.weekly_recipe_ingredient_cost'))
 
     def test_published_rows_cannot_be_modified(self):
         self.invoice(4); self.run_week()
@@ -327,10 +335,10 @@ class WeeklyCostPostgresTests(unittest.TestCase):
                 self.execute(query)
             self.conn.rollback()
 
-    def test_backfill_estimates_are_explicit_and_not_overwritten(self):
-        self.invoice(4); self.run_week(backfill=True)
-        self.assertEqual(self.execute('SELECT snapshot_basis,composition_verified FROM reporting.weekly_cost_runs')[0], (costs.ESTIMATE, False))
-        self.assertEqual(self.run_week(), {'skipped': True})
+    def test_repeated_publication_retains_two_successful_runs_one_current(self):
+        self.invoice(4); self.run_week(backfill=True); self.run_week()
+        self.assertEqual(self.execute("SELECT execution_status,is_current,snapshot_basis FROM reporting.weekly_cost_runs ORDER BY started_at"),
+            [('PUBLISHED',False,costs.ESTIMATE),('PUBLISHED',True,costs.ESTIMATE)])
 
     def test_dry_run_calculates_without_persisting_or_source_mutation(self):
         self.invoice(4)
@@ -351,20 +359,17 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.run_week()
         self.assertEqual(self.execute("SELECT COUNT(*) FROM reporting.weekly_cost_runs WHERE execution_status='PUBLISHED'")[0][0], 1)
 
-    def test_source_mutations_invalidate_publication(self):
+    def test_source_mutations_require_refresh_but_not_historical_composition(self):
         self.execute('UPDATE r365.ingredients SET qty=10')
-        with self.assertRaisesRegex(ValueError, 'stale'): self.run_week()
-        self.refresh()
-        self.execute('UPDATE reporting.weekly_cost_source_state SET changed_at=%s', (WEDNESDAY,))
-        with self.assertRaisesRegex(ValueError, 'changed after cutoff'): self.run_week()
-        self.run_week(backfill=True)
+        with self.assertRaisesRegex(ValueError,'stale'): self.run_week()
+        self.refresh(); self.run_week()
 
-    def test_concurrent_reruns_publish_once(self):
+    def test_concurrent_reruns_serialize_and_keep_one_current(self):
         self.invoice(4)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _: self.run_week(), range(2)))
-        self.assertEqual(sum(bool(result.get('skipped')) for result in results), 1)
-        self.assertEqual(self.execute("SELECT COUNT(*) FROM reporting.weekly_cost_runs")[0][0], 1)
+            results=list(pool.map(lambda _:self.run_week(),range(2)))
+        self.assertEqual(len(results),2)
+        self.assertEqual(self.execute('SELECT count(*),count(*) FILTER (WHERE is_current) FROM reporting.weekly_cost_runs'),[(2,1)])
 
     def test_no_components_recipe_is_incomplete_and_still_included(self):
         self.execute("INSERT INTO r365.recipe_items (id,name,yield_qty,yield_uofm) VALUES (%s,'Empty',1,'Each')", (UUID(int=202),))
@@ -372,19 +377,17 @@ class WeeklyCostPostgresTests(unittest.TestCase):
         self.refresh(); self.run_week(backfill=True)
         self.assertEqual(self.execute("SELECT recipe_cost,calculation_status FROM reporting.weekly_recipe_cost WHERE recipe_name='Empty' AND restaurant_id=1")[0], (None, 'MISSING_INGREDIENTS'))
 
-    def test_midweek_publish_refused_but_preview_calculates(self):
+    def test_midweek_publication_and_preview(self):
         self.invoice(4)
-        now = WEDNESDAY + timedelta(days=1)
-        with self.assertRaisesRegex(ValueError, 'Wednesday'):
-            costs.process_week(self.params, calendar_week(), now=now)
-        result = costs.process_week(self.params, calendar_week(), now=now, dry_run=True)
-        self.assertEqual(result['complete_recipe_count'], 1)
-        self.assertEqual(self.execute('SELECT COUNT(*) FROM reporting.weekly_cost_runs')[0][0], 0)
+        now=WEDNESDAY+timedelta(days=1)
+        costs.process_week(self.params,calendar_week(),now=now)
+        result=costs.process_week(self.params,calendar_week(),now=now,dry_run=True)
+        self.assertEqual(result['complete_recipe_count'],1)
+        self.assertEqual(self.execute('SELECT count(*) FROM reporting.weekly_cost_runs'),[(1,)])
 
-    def test_refresh_after_cutoff_refuses_frozen_publication(self):
-        self.execute('UPDATE reporting.weekly_cost_source_state SET refreshed_at=%s', (WEDNESDAY,))
-        with self.assertRaisesRegex(ValueError, 'refresh occurred after cutoff'):
-            self.run_week()
+    def test_refresh_after_week_end_is_valid(self):
+        self.execute('UPDATE reporting.weekly_cost_source_state SET refreshed_at=%s',(WEDNESDAY,))
+        self.run_week()
 
     def test_price_on_latest_invalid_inventory_count_falls_back_to_prior_valid_count(self):
         self.inventory(4, '2026-12-14')
@@ -438,7 +441,7 @@ class WeeklyCostPostgresTests(unittest.TestCase):
             clock.now.return_value = WEDNESDAY
             self.assertEqual(costs.main([]), 0)
             self.assertEqual(costs.main([]), 0)
-        self.assertEqual(self.execute('SELECT COUNT(*) FROM reporting.weekly_cost_runs')[0][0], 1)
+        self.assertEqual(self.execute('SELECT COUNT(*) FROM reporting.weekly_cost_runs')[0][0], 2)
 
     def test_multweek_backfill_commits_separate_cutoffs(self):
         self.execute("INSERT INTO core.calendar SELECT d::date,2026,12,4,99,'2026-12-02','2026-12-08' FROM generate_series('2026-12-02'::date,'2026-12-08','1 day') d")

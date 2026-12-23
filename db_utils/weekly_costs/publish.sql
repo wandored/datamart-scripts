@@ -3,21 +3,25 @@
  (run_id, restaurant_id, item_id, item_name, reporting_uom_id, reporting_uom,
   fiscal_year, fiscal_period, fiscal_week, week_index, week_start, week_end,
   invoice_unit_cost, invoice_date, inventory_unit_cost, inventory_date, inventory_conflict,
-  selected_unit_cost, cost_source, price_age_days, calculation_status)
+  selected_unit_cost, cost_source, price_age_days, calculation_status,
+  fallback_restaurant_count, fallback_min_unit_cost, fallback_max_unit_cost,
+  fallback_oldest_price_date, fallback_newest_price_date)
  SELECT %(run_id)s, restaurant_id, item_id, item_name, reporting_uom_id, reporting_uom,
         %(year)s, %(period)s, %(week)s, %(week_index)s, %(week_start)s, %(week_end)s,
         invoice_unit_cost, invoice_date, inventory_unit_cost, inventory_date, inventory_conflict,
-        selected_unit_cost, cost_source, price_age_days, calculation_status FROM ingredients
+        selected_unit_cost, cost_source, price_age_days, calculation_status,
+        fallback_restaurant_count, fallback_min_unit_cost, fallback_max_unit_cost,
+        fallback_oldest_price_date, fallback_newest_price_date FROM ingredients
 ), save_recipes AS (
  INSERT INTO reporting.weekly_recipe_cost
  (run_id, restaurant_id, recipe_id, recipe_name, recipe_yield_uom_id, recipe_yield_uom,
   fiscal_year, fiscal_period, fiscal_week, week_index, week_start, week_end,
   ingredient_count, priced_ingredient_count, missing_ingredient_count, known_subtotal,
-  recipe_cost, recipe_complete, calculation_status)
+  recipe_cost, recipe_complete, calculation_status, contains_estimated_prices)
  SELECT %(run_id)s, restaurant_id, recipe_id, recipe_name, recipe_yield_uom_id, recipe_yield_uom,
         %(year)s, %(period)s, %(week)s, %(week_index)s, %(week_start)s, %(week_end)s,
         ingredient_count, priced_ingredient_count, missing_ingredient_count, known_subtotal,
-        recipe_cost, recipe_complete, calculation_status FROM recipes
+        recipe_cost, recipe_complete, calculation_status, contains_estimated_prices FROM recipes
  RETURNING run_id
 ), save_lines AS (
  INSERT INTO reporting.weekly_recipe_ingredient_cost

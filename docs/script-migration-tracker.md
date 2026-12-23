@@ -168,3 +168,35 @@ V2 loader, with explicit parameters and a separate bounded monitoring connection
 It writes only existing `monitoring.etl_runs` and `monitoring.etl_job_runs` records.
 No schema/grant changes, legacy fallback, module transaction changes, scheduling,
 or production execution are included. See [manual monitoring](manual-maintenance-monitoring.md).
+
+### 2026-12-23 — Repeatable weekly costing and menu identity review
+
+- `src/update_weekly_recipe_costs.py`: active DataMart-V2 writer, now current recipes
+  at historical prices with repeatable atomic publication. Former freeze/correction
+  restrictions retired; advisory locking, provenance, integrity and history retained.
+- `src/run_v2_updates.py` / registry: imports and reporting refresh precede costs;
+  fiscal selectors forwarded; successful console details require `--verbose`.
+- `src/update_menu_csvs.py`, `src/menu-mapping.py`, `src/menu_item_matching.py`:
+  active V2 workflows; pre-upsert R365 name comparisons, independent Toast baseline,
+  replacement UUID/setup review, preserved ID mappings and detailed CSV evidence.
+- `src/r365_sync/writing.py` and `db_utils/r365_csv_importers.py`: reviewed; shared
+  upsert and CSV type/identity normalization retained. Name comparisons occur in the
+  caller before the existing transaction-owned upserts.
+- Company-average SQL adopted from existing `feature/company-average-ingredient-cost`
+  implementation to preserve the already-deployed V2 fallback hierarchy/metadata.
+- Required review-only deployment SQL: `reporting_weekly_cost_recalculation_migration.sql`
+  and `menu_name_review_migration.sql`; read-only validation SQL under `docs/sql/`.
+  Reporting view extensions are preserved; current-publication filters protect Menu
+  Engineering and Cost of Goods from duplicate run history. System Status monitoring
+  history remains unchanged. No production migration executed.
+- Legacy in-place correction SQL is retained only as reference; its API is retired
+  by migration. No files or active legacy-public writers were archived.
+
+- Menu console follow-up: missing setup now requires a current concept/name match,
+  specialty exclusion, and empty Category 2 regardless of saved mapping conflicts.
+  Recipe-only and identity diagnostics remain in CSV; evidenced renames are separate.
+  This output correction adds no database migration.
+
+- Name-change output follow-up: keep all name evidence in the actions CSV and import
+  monitoring metrics; suppress name-change lists from console output, including
+  normal Open Food/Open Liquor custom labels. Category 2 setup findings are unchanged.

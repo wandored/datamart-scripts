@@ -35,6 +35,7 @@ class DailyMappingPostgresTests(unittest.TestCase):
                 cur.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(self.params['dbname'])))
         finally:
             admin.close()
+        self.addCleanup(self.remove_test_database)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(redirect_stdout(io.StringIO()))
         for module in (update_menu_csvs, mapping):
@@ -61,6 +62,7 @@ class DailyMappingPostgresTests(unittest.TestCase):
                 FROM core.restaurants restaurant CROSS JOIN generate_series(1,3);
             ''')
             db.execute(Path('db_utils/schema/core_menu_item_mapping.sql').read_text())
+            db.execute(Path('db_utils/schema/menu_name_review_migration.sql').read_text())
         self.menu_path = self.directory / 'MenuItems.csv'
         self.pos_path = self.directory / 'PosItems.csv'
         self.export_menu()
@@ -68,6 +70,16 @@ class DailyMappingPostgresTests(unittest.TestCase):
             {'Id': str(UUID(int=300)), 'PosItemId': '88752',
              'POS Item Name': 'Steakhouse - The BT Chocolate Icebox Pie',
              'Menu Item': 'Steakhouse - The BT Chocolate Icebox Pie'}])
+
+    def remove_test_database(self):
+        parameters = dict(self.params, dbname='postgres')
+        connection = psycopg2.connect(**parameters)
+        try:
+            connection.autocommit = True
+            with connection.cursor() as cursor:
+                cursor.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(self.params['dbname'])))
+        finally:
+            connection.close()
 
     def export(self, path, columns, rows):
         with path.open('w', newline='') as stream:
@@ -96,7 +108,7 @@ class DailyMappingPostgresTests(unittest.TestCase):
         second = self.reconcile()
         self.assertEqual(second.metrics['Mappings inserted'], 0)
         self.assertEqual(second.metrics['Mappings unchanged'], 2)
-        self.assertEqual(second.findings[0].rows, first.findings[0].rows)
+        self.assertEqual(second.findings[0].rows[0][:5], first.findings[0].rows[0][:5])
         self.export_menu('Dessert')
         updated = update_menu_csvs.update_menu_csvs(self.menu_path, self.pos_path)
         self.assertEqual(updated['Menu records updated'], 1)

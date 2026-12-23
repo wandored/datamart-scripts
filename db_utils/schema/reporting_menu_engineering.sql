@@ -7,7 +7,7 @@ SET LOCAL lock_timeout = '5s';
 CREATE OR REPLACE VIEW reporting.v_menu_recipe_history AS
 SELECT c.*, r.snapshot_basis, r.composition_verified, r.calculation_version
 FROM reporting.weekly_recipe_cost c JOIN reporting.weekly_cost_runs r USING(run_id)
-WHERE r.execution_status='PUBLISHED';
+WHERE r.execution_status='PUBLISHED' AND r.is_current;
 
 CREATE OR REPLACE VIEW reporting.v_menu_recipe_ingredients AS
 SELECT l.*, h.week_end, h.week_index, h.snapshot_basis, h.recipe_name,
@@ -21,7 +21,7 @@ LEFT JOIN reporting.weekly_ingredient_cost i
 CREATE OR REPLACE VIEW reporting.v_menu_ingredient_history AS
 SELECT i.*, r.snapshot_basis, r.composition_verified
 FROM reporting.weekly_ingredient_cost i JOIN reporting.weekly_cost_runs r USING(run_id)
-WHERE r.execution_status='PUBLISHED';
+WHERE r.execution_status='PUBLISHED' AND r.is_current;
 
 CREATE OR REPLACE VIEW reporting.v_menu_price_variance AS
 WITH prices AS (
@@ -55,7 +55,7 @@ SELECT s.restaurant_id,s.business_date,d.year,d.period,d.week,d.week_index,d.wee
 FROM toast.v_daily_item_sales s
 JOIN core.calendar d ON d.date=s.business_date
 LEFT JOIN reporting.weekly_cost_runs r ON r.week_index=d.week_index
- AND r.week_end=d.week_end AND r.execution_status='PUBLISHED'
+ AND r.week_end=d.week_end AND r.execution_status='PUBLISHED' AND r.is_current
 LEFT JOIN reporting.weekly_menu_recipe_assignment a ON a.run_id=r.run_id
  AND a.restaurant_id=s.restaurant_id AND a.toast_menu_item_id=s.toast_menu_item_id
 LEFT JOIN r365.menu_items m ON m.id=a.r365_menu_item_id

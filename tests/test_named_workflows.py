@@ -14,16 +14,16 @@ class NamedWorkflows(unittest.TestCase):
 
     def test_recipe(self):
         self.assertEqual([s.identifier for s in self.jobs(recipe=True)],
-                         ['update-recipe-csvs', 'refresh-reporting', 'current-costs', 'audit-recipes'])
+                         ['update-recipe-csvs', 'refresh-reporting', 'weekly-recipe-costs', 'audit-recipes'])
 
     def test_freeze(self):
-        self.assertEqual([s.identifier for s in self.jobs(freeze=True)], ['weekly-recipe-costs'])
+        self.assertEqual([s.identifier for s in self.jobs(freeze=True)], ['refresh-reporting', 'weekly-recipe-costs'])
 
-    def test_failed_or_skipped_freeze_blocks_imports(self):
+    def test_failed_import_blocks_costs_without_preventing_independent_imports(self):
         for status in ('FAILED', 'SKIPPED'):
             calls = []
             def execute(spec, options):
                 calls.append(spec.identifier)
                 return ModuleResult(spec.identifier, status)
             run_modules(self.jobs(True, True, True), RunOptions(), execute)
-            self.assertEqual(calls, ['weekly-recipe-costs'])
+            self.assertEqual(calls, ['update-recipe-csvs', 'update-menu-csvs'])

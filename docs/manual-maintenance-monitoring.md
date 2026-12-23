@@ -56,8 +56,8 @@ Each monitored invocation generates one Python UUID and records:
 The final registry/workflow order determines 1-based job positions and canonical
 `ModuleSpec.identifier` names. Explicit exclusions have no records. Selected
 jobs blocked by dependencies or skipped by their module do have records. Named
-workflows, including current costs, use their existing resolved specs. Frozen
-weekly publication remains before all selected source imports.
+workflows use their resolved specs. Repeatable weekly costing follows selected
+source imports and reporting refresh.
 
 Before attempting the existing nonblocking file lock, one waiting parent and all
 pending jobs are inserted in a single transaction. Lock rejection skips those
@@ -246,3 +246,12 @@ Validated on `feature/manual-maintenance-monitoring` against `origin/main`
 - Validation performed no production database access, live maintenance,
   schema/grant changes or deployment. Production table permissions and
   transitions remain for separately authorized operator verification.
+
+## Repeatable weekly costs
+
+Weekly costs now run after imports and reporting refresh. Previously published weeks
+are recalculated normally; `ALREADY_PUBLISHED` and `NOT_ELIGIBLE` remain recognized
+legacy outcome codes but are no longer emitted by the weekly module. `--freeze` is
+a deprecated recalculation workflow name. Existing run/job history, failure isolation
+and System Status status/timing contracts are retained. Successful console detail
+blocks are hidden unless `--verbose`; monitoring transitions are unaffected.
